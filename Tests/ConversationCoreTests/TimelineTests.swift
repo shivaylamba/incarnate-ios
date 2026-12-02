@@ -19,6 +19,38 @@ struct TimelineTests {
         #expect(timeline.attribution(to: MillisecondSpan(4000, 4100)!).flag == "insufficient_speaker_coverage")
     }
 
+    /// Word timings measured on iPhone 15 (Parakeet TDT v3, alternating.wav): the strict rule left the
+    /// word before each pause and the first word after it without a speaker.
+    @Test func turnAttributionRecoversPauseEdgeWordsButNotTiesOrOverlap() {
+        let timeline = SpeakerTimeline([
+            SpeakerInterval(speakerId: "S1", startMs: 0, endMs: 2411),
+            SpeakerInterval(speakerId: "S2", startMs: 4567, endMs: 6791),
+            SpeakerInterval(speakerId: "S1", startMs: 17963, endMs: 20628)
+        ])
+        let friday = MillisecondSpan(1840, 4240)!, we = MillisecondSpan(4240, 4560)!, i = MillisecondSpan(17680, 18000)!
+        #expect(timeline.attribution(to: friday).speaker == nil)
+        #expect(timeline.attribution(to: we).speaker == nil)
+        #expect(timeline.turnAttribution(to: friday) == ("S1", "speaker_majority_overlap"))
+        #expect(timeline.turnAttribution(to: we) == ("S2", "speaker_nearest_activity"))
+        #expect(timeline.turnAttribution(to: i).speaker == "S1")
+        // Unchanged where the strict rule already decides.
+        #expect(timeline.turnAttribution(to: MillisecondSpan(500, 900)!) == ("S1", nil))
+        // Nothing within tolerance stays unattributed.
+        #expect(timeline.turnAttribution(to: MillisecondSpan(11000, 11500)!).speaker == nil)
+
+        let tied = SpeakerTimeline([
+            SpeakerInterval(speakerId: "A", startMs: 0, endMs: 1000),
+            SpeakerInterval(speakerId: "B", startMs: 2000, endMs: 3000)
+        ])
+        #expect(tied.turnAttribution(to: MillisecondSpan(1200, 1800)!).flag == "speaker_tie")
+
+        let overlapped = SpeakerTimeline([
+            SpeakerInterval(speakerId: "A", startMs: 0, endMs: 1000),
+            SpeakerInterval(speakerId: "B", startMs: 500, endMs: 1000)
+        ])
+        #expect(overlapped.turnAttribution(to: MillisecondSpan(400, 2400)!).flag == "speaker_overlap")
+    }
+
     @Test func deterministicTimedMetricsTrackCoverage() {
         let input = Conversation(segments: [
             Segment(id: "a1", speakerId: "A", startMs: 0, endMs: 2000, rawText: "Um I I mean"),

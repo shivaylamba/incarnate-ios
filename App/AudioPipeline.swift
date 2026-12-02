@@ -756,7 +756,7 @@ enum AudioPipeline {
                 let text = String(result.text[run.range].characters).trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !text.isEmpty else { continue }
                 let span = run.audioTimeRange.flatMap { clip($0.start.seconds, $0.end.seconds, duration) }
-                let label = span.map { timeline.attribution(to: $0) } ?? (nil, "word_timing_unavailable")
+                let label = span.map { timeline.turnAttribution(to: $0) } ?? (nil, "word_timing_unavailable")
                 let words = BehaviorAnalysis.words(text).count == 1
                     ? [Word(text: text, startMs: span?.startMs, endMs: span?.endMs,
                             confidence: run.transcriptionConfidence.map(Float.init))] : []
@@ -977,23 +977,28 @@ enum AudioPipeline {
         }
         var segments: [Segment] = []
         var words: [Word] = []
-        var current: (String?, String?) = (nil, nil)
+        // Rows split on speaker changes only; attribution flags are collected per row, so a word
+        // attributed by the fallback rule does not start a row of its own.
+        var current: String?
+        var flags: Set<String> = []
         func flush() {
             guard !words.isEmpty else { return }
             let allTimed = words.allSatisfy { $0.startMs != nil && $0.endMs != nil }
-            var segment = Segment(id: String(format: "s%03d", segments.count + 1), speakerId: current.0,
+            var segment = Segment(id: String(format: "s%03d", segments.count + 1), speakerId: current,
                 startMs: allTimed ? words.compactMap(\.startMs).min() : nil,
                 endMs: allTimed ? words.compactMap(\.endMs).max() : nil,
                 rawText: words.map(\.text).joined(separator: " "), words: words,
                 timestampProvenance: "asr")
-            segment.qualityFlags = [current.1, "token_to_word_grouping"].compactMap { $0 }
+            segment.qualityFlags = flags.sorted() + ["token_to_word_grouping"]
             segments.append(segment)
             words = []
+            flags = []
         }
         for piece in pieces {
-            let label = piece.span.map { timeline.attribution(to: $0) } ?? (nil, "word_timing_unavailable")
+            let label = piece.span.map { timeline.turnAttribution(to: $0) } ?? (nil, "word_timing_unavailable")
             let gap = piece.span.flatMap { next in words.last?.endMs.map { next.startMs - $0 } } ?? 0
-            if label != current || gap > 850 || words.count >= 24 { flush(); current = label }
+            if label.speaker != current || gap > 850 || words.count >= 24 { flush(); current = label.speaker }
+            if let flag = label.flag { flags.insert(flag) }
             words.append(Word(text: piece.text, startMs: piece.span?.startMs, endMs: piece.span?.endMs,
                               confidence: piece.confidence))
         }

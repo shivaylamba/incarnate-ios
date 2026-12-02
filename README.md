@@ -37,9 +37,22 @@ TEAM_ID=ABCDE12345 BUNDLE_ID=com.yourname.incarnateedge scripts/build-iphone.sh
 The script builds llama.cpp with Metal, downloads the pinned models (checksums verified), signs and installs the app, and copies the model files into the app's Documents. On the phone, open Settings in the app and import them from Files → On My iPhone → Incarnate Edge.
 
 On an iPhone 15 (6 GB, no Apple Intelligence):
-- The default model is Qwen3-1.7B. Qwen3-4B may not fit; if it doesn't, the app says so instead of crashing.
+- The default model is Qwen3-1.7B, but measured on the device it finds few items. Qwen3-4B loaded with about 4.3 GB available and is far more accurate, so download it (`MODEL=both`), import it and select it. Close other apps first; if it doesn't fit, the app says so instead of crashing.
 - Apple Foundation Models is unavailable, so use Local GGUF.
 - Parakeet ASR and diarization do not need Apple Intelligence.
+
+The first time, iOS asks you to trust the developer profile (Settings → General → VPN & Device Management) and needs internet to verify it. Set Auto-Lock to Never while the Mac talks to the phone, or the connection drops.
+
+### On-device self-test
+
+The app has a test mode that runs the real pipelines on the phone and scores them against known answers: transcript extraction on both gold sets, then transcription, speakers, wearer matching and speech-to-findings on the synthetic clips.
+
+```sh
+python3 scripts/make-audio-fixtures.py
+BUNDLE_ID=com.yourname.incarnateedge DEVICE=<udid> scripts/device-selftest.sh
+```
+
+Pass app options after `--`: `-SelfTestModel 1.7b|4b`, `-SelfTestOnly extraction|audio`, `-SelfTestFixtures alternating,overlap`, `-SelfTestIncludeLong`. Results and a progress log are copied to `.local/SelfTest/<timestamp>/`. Findings from the first iPhone 15 campaign and the resulting work list are in [improvements](docs/improvements.md).
 
 ## Five-minute demo
 

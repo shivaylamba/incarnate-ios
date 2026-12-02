@@ -7,7 +7,11 @@ import UniformTypeIdentifiers
 
 @main
 struct IncarnateEdgeApp: App {
-    var body: some Scene { WindowGroup { Workbench() } }
+    var body: some Scene {
+        WindowGroup {
+            if SelfTest.requested { SelfTestView() } else { Workbench() }
+        }
+    }
 }
 
 private enum ModelChoice: String, CaseIterable, Identifiable {

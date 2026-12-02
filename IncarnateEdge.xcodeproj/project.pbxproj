@@ -7,6 +7,7 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		A1B2C3D4E5F60718293A4B5C /* SelfTest.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4E5F60718293A4B5D /* SelfTest.swift */; };
 		022FCCE5AD888199968ECEA6 /* IncarnateEdgeApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = E21751960221F318122DB59F /* IncarnateEdgeApp.swift */; };
 		0E7864195215B176AE0A8277 /* libc++.tbd in Frameworks */ = {isa = PBXBuildFile; fileRef = B10D73DBE60830E450A3865D /* libc++.tbd */; };
 		6DAF6B256190C8AEE7384CB4 /* Reasoning.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9FD30C4F70C7867B1523579C /* Reasoning.swift */; };
@@ -23,6 +24,7 @@
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
+		A1B2C3D4E5F60718293A4B5D /* SelfTest.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SelfTest.swift; sourceTree = "<group>"; };
 		3123085B3FBFAC93A0FCEE44 /* LlamaRuntime.xcframework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.xcframework; name = LlamaRuntime.xcframework; path = .local/LlamaRuntime.xcframework; sourceTree = "<group>"; };
 		624EFA0D6E2CB6B63563CB90 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
 		817E8FE270260E26A9AB5D20 /* IncarnateEdge.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = IncarnateEdge.app; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -105,6 +107,7 @@
 				E21751960221F318122DB59F /* IncarnateEdgeApp.swift */,
 				624EFA0D6E2CB6B63563CB90 /* Info.plist */,
 				9FD30C4F70C7867B1523579C /* Reasoning.swift */,
+				A1B2C3D4E5F60718293A4B5D /* SelfTest.swift */,
 			);
 			path = App;
 			sourceTree = "<group>";
@@ -196,6 +199,7 @@
 				8FF92305D01F26403C836057 /* AudioPipeline.swift in Sources */,
 				022FCCE5AD888199968ECEA6 /* IncarnateEdgeApp.swift in Sources */,
 				6DAF6B256190C8AEE7384CB4 /* Reasoning.swift in Sources */,
+				A1B2C3D4E5F60718293A4B5C /* SelfTest.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

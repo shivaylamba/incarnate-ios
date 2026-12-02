@@ -47,6 +47,31 @@ public struct SpeakerTimeline: Sendable {
         return (first.0, nil)
     }
 
+    /// Attribution for building transcript rows. ASR word timings blur at pause edges: on iPhone 15
+    /// with Parakeet TDT v3, the last word before a pause stretched over the silence (1840–4240 ms
+    /// against activity ending at 2411 ms) and the next turn's first word ended 7 ms before its
+    /// speaker's activity began. The strict rule leaves both unattributed, which cut every turn in
+    /// half. Where the strict rule finds no speaker with half coverage, the word goes to the speaker
+    /// overlapping it most or, with no overlap, to the nearest speaker within `toleranceMs`.
+    /// Ties and overlapped speech stay unattributed; the flag records which rule applied.
+    public func turnAttribution(to span: MillisecondSpan, toleranceMs: Int = 1_000) -> (speaker: String?, flag: String?) {
+        let strict = attribution(to: span)
+        guard strict.speaker == nil, strict.flag == "insufficient_speaker_coverage" else { return strict }
+        if overlap(in: span).reduce(0, { $0 + $1.length }) >= max(1, span.length / 5) { return (nil, "speaker_overlap") }
+        let covered = speakers.map { speaker, spans in (speaker, spans.compactMap { $0.intersection(span)?.length }.reduce(0, +)) }
+            .filter { $0.1 > 0 }.sorted { ($0.1, $0.0) > ($1.1, $1.0) }
+        if let first = covered.first {
+            if covered.dropFirst().first?.1 == first.1 { return (nil, "speaker_tie") }
+            return (first.0, "speaker_majority_overlap")
+        }
+        let nearby = speakers.compactMap { speaker, spans -> (String, Int)? in
+            spans.map { $0.endMs <= span.startMs ? span.startMs - $0.endMs : $0.startMs - span.endMs }.min().map { (speaker, $0) }
+        }.filter { $0.1 <= toleranceMs }.sorted { ($0.1, $0.0) < ($1.1, $1.0) }
+        guard let nearest = nearby.first else { return strict }
+        if nearby.dropFirst().first?.1 == nearest.1 { return (nil, "speaker_tie") }
+        return (nearest.0, "speaker_nearest_activity")
+    }
+
     /// The speaker's speech with every other speaker's activity removed (clean, single-talker).
     public func soloSpans(for speaker: String) -> [MillisecondSpan] {
         let others = MillisecondSpan.union(speakers.filter { $0.key != speaker }.flatMap(\.value))

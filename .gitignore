@@ -9,3 +9,4 @@ xcuserdata/
 *.xcframework/
 *.wav
 *.m4a
+DerivedData-*/

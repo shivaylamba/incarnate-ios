@@ -287,7 +287,7 @@ Branch `improvements-from-device-tests`. Core changes have unit tests (65 passin
 | Gold set | v2.1 (before) | v2.2 (this branch) |
 | --- | --- | --- |
 | Main, 12 items | 0.67 / 1.00 / 0.80 | **0.75 / 1.00 / 0.86** |
-| Held-out, 22 items | 0.64 / 0.95 / 0.76 | 0.62 / 0.95 / 0.75 before the refusal rule; final rerun pending |
+| Held-out, 22 items | 0.64 / 0.95 / 0.76 | **0.67 / 1.00 / 0.80** (all 22 found; 0.62 / 0.95 / 0.75 before the refusal rule) |
 | Device regression, 8 items | — | 1.00 / 1.00 / 1.00 (rules were written against this set, so it is not independent) |
 
 The alternating clip's text now gives 5/5, including the conditional "I can review the budget if the numbers arrive today" (status uncertain). Run-to-run variation of about one case was seen with llama-server prompt caching.

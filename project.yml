@@ -7,7 +7,7 @@ packages:
     path: .
   FluidAudio:
     url: https://github.com/FluidInference/FluidAudio.git
-    revision: 915a392a3b214205fcf4860cc3608bde35891d03
+    revision: 84f3724aa6fd7b53cb90360270acdf0276665fb4   # v0.18.5 (2026-11-28)
 settings:
   base:
     SWIFT_VERSION: "6.0"

@@ -272,10 +272,65 @@ enum ReplaySpeakerUpdate: Sendable {
 }
 
 enum AudioPipeline {
-    static let revision = "FluidAudio v0.9.1 (915a392) · Parakeet TDT v3 (7dd20fe) · Community-1 VBx (7eab74f) · CPU"
+    /// The simulator has no Neural Engine, so it stays on the CPU. On a device, Core ML may use the
+    /// Neural Engine, which FluidAudio uses by default for these models; fp16 on the ANE can shift
+    /// results slightly, so the choice is recorded in every report.
+    static let computeUnits: MLComputeUnits = {
+        #if targetEnvironment(simulator)
+        return .cpuOnly
+        #else
+        return .cpuAndNeuralEngine
+        #endif
+    }()
+    static let computeLabel: String = computeUnits == .cpuOnly ? "CPU" : "CPU+ANE"
+    static let revision = "FluidAudio v0.18.5 (84f3724) · Parakeet TDT v3 (7dd20fe) · Community-1 VBx (7eab74f) · \(computeLabel)"
+
+    /// Loads Parakeet, runs `body`, and always releases the models. `AsrManager` became an actor
+    /// in FluidAudio 0.13+, so cleanup must be awaited and cannot live in a `defer`.
+    private static func withASR<T>(_ assets: AudioAssets, _ body: (AsrManager) async throws -> T) async throws -> T {
+        let manager = AsrManager()
+        try await manager.loadModels(asrModels(assets.asr))
+        do {
+            let value = try await body(manager)
+            await manager.cleanup()
+            return value
+        } catch {
+            await manager.cleanup()
+            throw error
+        }
+    }
+
+    /// Offline Community-1/VBx settings, FluidAudio 0.18.5. Each value is backed by FluidAudio's
+    /// published fixes and benchmarks (see docs/RESEARCH.md):
+    /// - `threshold` is now a direct Euclidean AHC cut (pyannote parity, #802). The old pin inverted
+    ///   it: its "0.60" behaved like a 0.894 cut, which invalidated earlier threshold sweeps.
+    /// - Overlap is kept in the output (#1081); exclusive output dropped every second speaker.
+    /// - Step ratio 0.1 with no minimum segment duration lowered overlap-scored AMI DER from
+    ///   20.3% to 18.3% in FluidAudio's benchmark, at roughly twice the segmentation cost.
+    /// - Zero-vote re-embedding recovers short turns that were absorbed into a neighbour (#751).
+    /// - Chunk embeddings enable clean per-speaker centroids for wearer matching (#1018).
+    static func diarizerConfig(threshold: Double, numSpeakers: Int?) -> OfflineDiarizerConfig {
+        var config = OfflineDiarizerConfig.default
+        config.clustering.threshold = threshold
+        config.clustering.numSpeakers = numSpeakers
+        config.segmentation.stepRatio = 0.1
+        config.embedding.minSegmentDurationSeconds = 0
+        config.zeroVoteReembed = OfflineDiarizerConfig.ZeroVoteReembed(enabled: true)
+        config.postProcessing.exclusiveSegments = false
+        config.exposeChunkEmbeddings = true
+        return config
+    }
+
+    /// One-shot transcription with a fresh TDT decoder state (0.18.5 API).
+    private static func transcribe(_ manager: AsrManager, _ samples: [Float]) async throws -> ASRResult {
+        var state = TdtDecoderState.make(decoderLayers: await manager.decoderLayerCount)
+        return try await manager.transcribe(samples, decoderState: &state)
+    }
 
     private struct StreamTranscriber {
         let manager: AsrManager
+        /// Carried across 3 s blocks so the prediction network keeps language context between them.
+        var decoderState: TdtDecoderState
         let clock = ContinuousClock()
         let epoch = ContinuousClock.now
         var state = ReplayUpdate()
@@ -303,7 +358,9 @@ enum AudioPipeline {
             guard !block.isEmpty else { return }
             try Task.checkCancellation()
             if block.count >= 8_000 {
-                let result = try await manager.transcribe(block)
+                var decoder = decoderState
+                let result = try await manager.transcribe(block, decoderState: &decoder)
+                decoderState = decoder
                 try Task.checkCancellation()
                 if !result.text.isEmpty {
                     state.text += (state.text.isEmpty ? "" : " ") + result.text
@@ -322,31 +379,31 @@ enum AudioPipeline {
         let scoped = url.startAccessingSecurityScopedResource()
         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
         let samples = try DecodedAudio.read(url).samples
-        let manager = AsrManager()
-        try await manager.initialize(models: asrModels(assets.asr))
-        defer { manager.cleanup() }
-        try Task.checkCancellation()
-        await started()
-        var stream = StreamTranscriber(manager: manager)
-        let epoch = stream.epoch
-        async let diarization: Void = replaySpeakers(samples, assets: assets, clusteringThreshold: clusteringThreshold,
-                                                     epoch: epoch, publish: speakers)
-        let frameSize = ReplayCadence.frameMs * 16
-        for start in stride(from: 0, to: samples.count, by: frameSize) {
+        try await withASR(assets) { manager in
             try Task.checkCancellation()
-            let end = min(start + frameSize, samples.count)
-            let endMs = (end + 15) / 16
-            try await stream.clock.sleep(until: stream.epoch.advanced(by: .milliseconds(endMs)))
-            if ReplayCadence.dropped(elapsedMs: stream.elapsedMs, availableAtMs: endMs) {
-                try await stream.gap(from: start / 16, to: endMs)
-            } else {
-                try await stream.accept(samples[start..<end], endMs: endMs)
+            await started()
+            var stream = StreamTranscriber(manager: manager,
+                                           decoderState: TdtDecoderState.make(decoderLayers: await manager.decoderLayerCount))
+            let epoch = stream.epoch
+            async let diarization: Void = replaySpeakers(samples, assets: assets, clusteringThreshold: clusteringThreshold,
+                                                         epoch: epoch, publish: speakers)
+            let frameSize = ReplayCadence.frameMs * 16
+            for start in stride(from: 0, to: samples.count, by: frameSize) {
+                try Task.checkCancellation()
+                let end = min(start + frameSize, samples.count)
+                let endMs = (end + 15) / 16
+                try await stream.clock.sleep(until: stream.epoch.advanced(by: .milliseconds(endMs)))
+                if ReplayCadence.dropped(elapsedMs: stream.elapsedMs, availableAtMs: endMs) {
+                    try await stream.gap(from: start / 16, to: endMs)
+                } else {
+                    try await stream.accept(samples[start..<end], endMs: endMs)
+                }
+                if end == samples.count { try await stream.flush() }
+                if endMs.isMultiple(of: 500) || end == samples.count { await update(stream.state) }
             }
-            if end == samples.count { try await stream.flush() }
-            if endMs.isMultiple(of: 500) || end == samples.count { await update(stream.state) }
+            await diarization
+            try Task.checkCancellation()
         }
-        await diarization
-        try Task.checkCancellation()
     }
 
     private static func replaySpeakers(_ samples: [Float], assets: AudioAssets, clusteringThreshold: Double,
@@ -358,9 +415,7 @@ enum AudioPipeline {
             return
         }
         do {
-            var config = OfflineDiarizerConfig.default
-            config.clustering.threshold = clusteringThreshold
-            let manager = OfflineDiarizerManager(config: config)
+            let manager = OfflineDiarizerManager(config: diarizerConfig(threshold: clusteringThreshold, numSpeakers: nil))
             manager.initialize(models: try diarizerModels(assets.diarizer))
             let clock = ContinuousClock()
             func elapsedMs() -> Int { Int(seconds(epoch.duration(to: clock.now)) * 1_000) }
@@ -400,81 +455,81 @@ enum AudioPipeline {
             throw ConversationError.unavailable("Microphone access is off. Allow it in iOS Settings to record.")
         }
         try Task.checkCancellation()
-        let manager = AsrManager()
-        try await manager.initialize(models: asrModels(assets.asr))
-        defer { manager.cleanup() }
-        try Task.checkCancellation()
-
-        let session = AVAudioSession.sharedInstance()
-        try session.setCategory(.record, mode: .measurement)
-        try session.setActive(true)
-        defer { try? session.setActive(false, options: .notifyOthersOnDeactivation) }
-        let engine = AVAudioEngine()
-        let input = engine.inputNode
-        let format = input.outputFormat(forBus: 0)
-        guard format.sampleRate.isFinite, format.sampleRate > 0, format.channelCount > 0,
-              format.commonFormat == .pcmFormatFloat32, !format.isInterleaved else {
-            throw ConversationError.unavailable("No supported microphone input is available.")
-        }
-        let inputRate = format.sampleRate
-        guard let mono = AVAudioFormat(standardFormatWithSampleRate: inputRate, channels: 1),
-              let output = AVAudioFormat(standardFormatWithSampleRate: DecodedAudio.rate, channels: 1),
-              let converter = AVAudioConverter(from: mono, to: output) else {
-            throw ConversationError.unavailable("Could not configure microphone resampling.")
-        }
-        let (frames, continuation) = AsyncThrowingStream<InputFrame, Error>.makeStream(bufferingPolicy: .bufferingNewest(8))
-        let notifications = NotificationCenter.default
-        let interruption = notifications.addObserver(forName: AVAudioSession.interruptionNotification, object: session, queue: nil) { note in
-            if note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt == AVAudioSession.InterruptionType.began.rawValue {
-                continuation.finish(throwing: ConversationError.unavailable("Microphone capture was interrupted. Start again to resume."))
-            }
-        }
-        let routeChange = notifications.addObserver(forName: .AVAudioEngineConfigurationChange, object: engine, queue: nil) { _ in
-            continuation.finish(throwing: ConversationError.unavailable("Microphone configuration changed. Start again to resume."))
-        }
-        defer {
-            notifications.removeObserver(interruption)
-            notifications.removeObserver(routeChange)
-            continuation.finish()
-        }
-        input.installTap(onBus: 0, bufferSize: AVAudioFrameCount(inputRate / 10), format: format) { buffer, when in
-            guard when.isSampleTimeValid, buffer.frameLength > 0, let channel = buffer.floatChannelData?[0] else { return }
-            let samples = Array(UnsafeBufferPointer(start: channel, count: Int(buffer.frameLength)))
-            continuation.yield(InputFrame(sampleTime: when.sampleTime, samples: samples))
-        }
-        defer { input.removeTap(onBus: 0); engine.stop() }
-        var stream = StreamTranscriber(manager: manager)
-        try engine.start()
-        await started()
-
-        var origin: AVAudioFramePosition?
-        var previousEnd: AVAudioFramePosition?
-        func milliseconds(_ sample: AVAudioFramePosition, origin: AVAudioFramePosition) -> Int {
-            Int((Double(sample - origin) * 1_000 / inputRate).rounded())
-        }
-        for try await frame in frames {
+        try await withASR(assets) { manager in
             try Task.checkCancellation()
-            let start = origin ?? frame.sampleTime
-            origin = start
-            if let previousEnd, frame.sampleTime != previousEnd {
-                guard frame.sampleTime > previousEnd else {
-                    throw ConversationError.unavailable("Microphone timing reset. Start again to resume.")
-                }
-                try await stream.gap(from: milliseconds(previousEnd, origin: start),
-                                     to: milliseconds(frame.sampleTime, origin: start))
-                converter.reset()
+
+            let session = AVAudioSession.sharedInstance()
+            try session.setCategory(.record, mode: .measurement)
+            try session.setActive(true)
+            defer { try? session.setActive(false, options: .notifyOthersOnDeactivation) }
+            let engine = AVAudioEngine()
+            let input = engine.inputNode
+            let format = input.outputFormat(forBus: 0)
+            guard format.sampleRate.isFinite, format.sampleRate > 0, format.channelCount > 0,
+                  format.commonFormat == .pcmFormatFloat32, !format.isInterleaved else {
+                throw ConversationError.unavailable("No supported microphone input is available.")
             }
-            let end = frame.sampleTime + Int64(frame.samples.count)
-            previousEnd = end
-            let endMs = milliseconds(end, origin: start)
-            let samples = try resample(frame.samples, using: converter)
-            try await stream.accept(samples[...], endMs: endMs)
+            let inputRate = format.sampleRate
+            guard let mono = AVAudioFormat(standardFormatWithSampleRate: inputRate, channels: 1),
+                  let output = AVAudioFormat(standardFormatWithSampleRate: DecodedAudio.rate, channels: 1),
+                  let converter = AVAudioConverter(from: mono, to: output) else {
+                throw ConversationError.unavailable("Could not configure microphone resampling.")
+            }
+            let (frames, continuation) = AsyncThrowingStream<InputFrame, Error>.makeStream(bufferingPolicy: .bufferingNewest(8))
+            let notifications = NotificationCenter.default
+            let interruption = notifications.addObserver(forName: AVAudioSession.interruptionNotification, object: session, queue: nil) { note in
+                if note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt == AVAudioSession.InterruptionType.began.rawValue {
+                    continuation.finish(throwing: ConversationError.unavailable("Microphone capture was interrupted. Start again to resume."))
+                }
+            }
+            let routeChange = notifications.addObserver(forName: .AVAudioEngineConfigurationChange, object: engine, queue: nil) { _ in
+                continuation.finish(throwing: ConversationError.unavailable("Microphone configuration changed. Start again to resume."))
+            }
+            defer {
+                notifications.removeObserver(interruption)
+                notifications.removeObserver(routeChange)
+                continuation.finish()
+            }
+            input.installTap(onBus: 0, bufferSize: AVAudioFrameCount(inputRate / 10), format: format) { buffer, when in
+                guard when.isSampleTimeValid, buffer.frameLength > 0, let channel = buffer.floatChannelData?[0] else { return }
+                let samples = Array(UnsafeBufferPointer(start: channel, count: Int(buffer.frameLength)))
+                continuation.yield(InputFrame(sampleTime: when.sampleTime, samples: samples))
+            }
+            defer { input.removeTap(onBus: 0); engine.stop() }
+            var stream = StreamTranscriber(manager: manager,
+                                           decoderState: TdtDecoderState.make(decoderLayers: await manager.decoderLayerCount))
+            try engine.start()
+            await started()
+
+            var origin: AVAudioFramePosition?
+            var previousEnd: AVAudioFramePosition?
+            func milliseconds(_ sample: AVAudioFramePosition, origin: AVAudioFramePosition) -> Int {
+                Int((Double(sample - origin) * 1_000 / inputRate).rounded())
+            }
+            for try await frame in frames {
+                try Task.checkCancellation()
+                let start = origin ?? frame.sampleTime
+                origin = start
+                if let previousEnd, frame.sampleTime != previousEnd {
+                    guard frame.sampleTime > previousEnd else {
+                        throw ConversationError.unavailable("Microphone timing reset. Start again to resume.")
+                    }
+                    try await stream.gap(from: milliseconds(previousEnd, origin: start),
+                                         to: milliseconds(frame.sampleTime, origin: start))
+                    converter.reset()
+                }
+                let end = frame.sampleTime + Int64(frame.samples.count)
+                previousEnd = end
+                let endMs = milliseconds(end, origin: start)
+                let samples = try resample(frame.samples, using: converter)
+                try await stream.accept(samples[...], endMs: endMs)
+                await update(stream.state)
+                if endMs >= 600_000 { break }
+            }
+            try Task.checkCancellation()
+            try await stream.flush()
             await update(stream.state)
-            if endMs >= 600_000 { break }
         }
-        try Task.checkCancellation()
-        try await stream.flush()
-        await update(stream.state)
     }
 
     private static func resample(_ samples: [Float], using converter: AVAudioConverter) throws -> [Float] {
@@ -534,15 +589,17 @@ enum AudioPipeline {
             do {
                 await progress("Loading Parakeet speech model")
                 let start = clock.now
-                let manager = AsrManager()
-                try await manager.initialize(models: asrModels(assets.asr))
-                defer { manager.cleanup() }
-                asrLoad = seconds(start.duration(to: clock.now))
-                try Task.checkCancellation()
-                await progress("Transcribing locally")
-                let inference = clock.now
-                output = try await manager.transcribe(audio.samples)
-                asr = seconds(inference.duration(to: clock.now))
+                let timed: (load: Double, inference: Double, result: ASRResult) = try await withASR(assets) { manager in
+                    let load = seconds(start.duration(to: clock.now))
+                    try Task.checkCancellation()
+                    await progress("Transcribing locally")
+                    let inference = clock.now
+                    let result = try await transcribe(manager, audio.samples)
+                    return (load, seconds(inference.duration(to: clock.now)), result)
+                }
+                asrLoad = timed.load
+                asr = timed.inference
+                output = timed.result
             } catch is CancellationError { throw CancellationError() }
             catch { failures.append("ASR: \(error.localizedDescription)") }
         } else {
@@ -553,10 +610,9 @@ enum AudioPipeline {
             do {
                 await progress("Loading speaker models")
                 let start = clock.now
-                var config = OfflineDiarizerConfig.default
-                config.clustering.threshold = clusteringThreshold
                 let tryIsolatedTurns = expectedSpeakerCount.map { (2...6).contains($0) } ?? false
-                config.clustering.numSpeakers = tryIsolatedTurns ? nil : expectedSpeakerCount
+                var config = diarizerConfig(threshold: clusteringThreshold,
+                                            numSpeakers: tryIsolatedTurns ? nil : expectedSpeakerCount)
                 let manager = OfflineDiarizerManager(config: config)
                 let models = try diarizerModels(assets.diarizer)
                 manager.initialize(models: models)
@@ -618,7 +674,7 @@ enum AudioPipeline {
             $0.map { String($0.text.characters) }.joined(separator: " ")
         } ?? output?.text, behavior: behavior,
             sampleRate: audio.sampleRate, channelCount: audio.channelCount,
-            modelRevision: speechProvider == .apple ? "Apple system Speech · Community-1 VBx (7eab74f)" : revision,
+            modelRevision: speechProvider == .apple ? "Apple system Speech · Community-1 VBx (7eab74f) · \(computeLabel)" : revision,
             speechProvider: speechProvider,
             decodeSeconds: decode, asrLoadSeconds: asrLoad, asrSeconds: asr,
             diarizationLoadSeconds: diarizationLoad, diarizationSeconds: diarization, clusteringThreshold: clusteringThreshold,
@@ -657,7 +713,7 @@ enum AudioPipeline {
             throw ConversationError.invalid("Choose 15–30 seconds of clean, single-speaker enrollment audio.")
         }
         let config = MLModelConfiguration()
-        config.computeUnits = .cpuOnly
+        config.computeUnits = computeUnits
         let extractor = try SpeakerVector(fbank: model("FBank", at: assets.diarizer, configuration: config),
                                           embedding: model("Embedding", at: assets.diarizer, configuration: config))
         let vectors = try stride(from: 0, to: samples.count, by: 64_000).compactMap { start in
@@ -767,7 +823,7 @@ enum AudioPipeline {
 
     private static func asrModels(_ directory: URL) throws -> AsrModels {
         let configuration = MLModelConfiguration()
-        configuration.computeUnits = .cpuOnly
+        configuration.computeUnits = computeUnits
         let data = try Data(contentsOf: directory.appending(path: "parakeet_v3_vocab.json"))
         let vocab = try JSONDecoder().decode([String: String].self, from: data)
         var vocabulary: [Int: String] = [:]
@@ -782,7 +838,7 @@ enum AudioPipeline {
 
     private static func diarizerModels(_ directory: URL) throws -> OfflineDiarizerModels {
         let configuration = MLModelConfiguration()
-        configuration.computeUnits = .cpuOnly
+        configuration.computeUnits = computeUnits
         struct Parameters: Decodable {
             struct Tensor: Decodable { let data_base64: String }
             let tensors: [String: Tensor]

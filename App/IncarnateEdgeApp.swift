@@ -384,9 +384,12 @@ private struct Workbench: View {
                 }
                 Button("Import and process WAV or M4A", systemImage: "waveform.badge.plus") { selectImport(.audio) }
                     .disabled(operation != nil || (speechProvider == .parakeet && !audioModelsReady))
+                // FluidAudio 0.18.5 applies this directly as the AHC Euclidean cut (pyannote parity):
+                // larger values merge more and yield fewer speakers. Older builds inverted it.
                 Picker("Clustering distance", selection: $clusteringThreshold) {
+                    Text("0.50 · splits more").tag(0.5)
                     Text("0.60 · Community-1").tag(0.6)
-                    Text("0.75").tag(0.75)
+                    Text("0.75 · merges more").tag(0.75)
                     Text("0.85").tag(0.85)
                 }.disabled(operation != nil)
                 Picker("Expected speakers", selection: $expectedSpeakerCount) {

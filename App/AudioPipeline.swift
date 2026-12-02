@@ -195,7 +195,8 @@ struct AudioAssets: Sendable {
 
 private struct DecodedAudio {
     static let rate = 16_000.0
-    static let limit = Int(rate * 600)
+    /// Longest accepted input: 50 minutes (about 190 MB of 16 kHz float samples in memory).
+    static let maximumSeconds = 3_000.0
     let samples: [Float]
     let sampleRate: Double
     let channelCount: Int
@@ -205,10 +206,15 @@ private struct DecodedAudio {
         do { file = try AVAudioFile(forReading: url, commonFormat: .pcmFormatFloat32, interleaved: false) }
         catch { throw ConversationError.invalid("Could not decode the audio. Choose a playable WAV or M4A file.") }
         let input = file.processingFormat
-        guard input.sampleRate.isFinite, input.sampleRate > 0, file.length > 0,
-              Double(file.length) / input.sampleRate <= 600,
-              let source = AVAudioPCMBuffer(pcmFormat: input, frameCapacity: 8192) else {
-            throw ConversationError.invalid("Choose nonempty audio no longer than 10 minutes in WAV or M4A format.")
+        guard input.sampleRate.isFinite, input.sampleRate > 0, file.length > 0 else {
+            throw ConversationError.invalid("This audio is empty or unreadable. Choose a WAV or M4A recording.")
+        }
+        let seconds = Double(file.length) / input.sampleRate
+        guard seconds <= maximumSeconds else {
+            throw ConversationError.invalid("This recording is \(Int(seconds / 60)) minutes long. The limit is \(Int(maximumSeconds / 60)) minutes.")
+        }
+        guard let source = AVAudioPCMBuffer(pcmFormat: input, frameCapacity: 8192) else {
+            throw ConversationError.invalid("Could not prepare the audio for decoding.")
         }
         let frameLength = file.length
         var samples: [Float] = []
@@ -584,7 +590,7 @@ enum AudioPipeline {
                 let samples = try resample(frame.samples, using: converter)
                 try await stream.accept(samples[...], endMs: endMs)
                 await update(stream.state)
-                if endMs >= 600_000 { break }
+                if endMs >= Int(DecodedAudio.maximumSeconds * 1_000) { break }
             }
             try Task.checkCancellation()
             try await stream.flush()

@@ -16,6 +16,8 @@
 		AB1EB99443D390BD80EDA836 /* LlamaRuntime.xcframework in Frameworks */ = {isa = PBXBuildFile; fileRef = 3123085B3FBFAC93A0FCEE44 /* LlamaRuntime.xcframework */; };
 		B21A1D8A288BFFE52521F4A6 /* ConversationCore in Frameworks */ = {isa = PBXBuildFile; productRef = 1D649777293D7C0C471A6B01 /* ConversationCore */; };
 		D25F430E3C44ECCF887ABFE2 /* Accelerate.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 88F3AD02839C5EAB2FE52978 /* Accelerate.framework */; };
+		7C1A2B3D4E5F60718293A4B5 /* Metal.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 7C1A2B3D4E5F60718293A4B6 /* Metal.framework */; };
+		7C1A2B3D4E5F60718293A4B7 /* MetalKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 7C1A2B3D4E5F60718293A4B8 /* MetalKit.framework */; };
 		EDDB178211F8F8C81242E044 /* Meeting.txt in Resources */ = {isa = PBXBuildFile; fileRef = 9E4BF7EE6735D45C4B008B2B /* Meeting.txt */; };
 		F6FFCC30458406BD745E6B8F /* TranscriptGold.json in Resources */ = {isa = PBXBuildFile; fileRef = 9ECDDF9008BC5C1D81B0ED5B /* TranscriptGold.json */; };
 /* End PBXBuildFile section */
@@ -25,6 +27,8 @@
 		624EFA0D6E2CB6B63563CB90 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
 		817E8FE270260E26A9AB5D20 /* IncarnateEdge.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = IncarnateEdge.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		88F3AD02839C5EAB2FE52978 /* Accelerate.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = Accelerate.framework; path = System/Library/Frameworks/Accelerate.framework; sourceTree = SDKROOT; };
+		7C1A2B3D4E5F60718293A4B6 /* Metal.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = Metal.framework; path = System/Library/Frameworks/Metal.framework; sourceTree = SDKROOT; };
+		7C1A2B3D4E5F60718293A4B8 /* MetalKit.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = MetalKit.framework; path = System/Library/Frameworks/MetalKit.framework; sourceTree = SDKROOT; };
 		9E4BF7EE6735D45C4B008B2B /* Meeting.txt */ = {isa = PBXFileReference; lastKnownFileType = text; path = Meeting.txt; sourceTree = "<group>"; };
 		9ECDDF9008BC5C1D81B0ED5B /* TranscriptGold.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; path = TranscriptGold.json; sourceTree = "<group>"; };
 		9FD30C4F70C7867B1523579C /* Reasoning.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Reasoning.swift; sourceTree = "<group>"; };
@@ -44,6 +48,8 @@
 				85A8D5839B8C6503C4511A50 /* FluidAudio in Frameworks */,
 				AB1EB99443D390BD80EDA836 /* LlamaRuntime.xcframework in Frameworks */,
 				D25F430E3C44ECCF887ABFE2 /* Accelerate.framework in Frameworks */,
+				7C1A2B3D4E5F60718293A4B5 /* Metal.framework in Frameworks */,
+				7C1A2B3D4E5F60718293A4B7 /* MetalKit.framework in Frameworks */,
 				0E7864195215B176AE0A8277 /* libc++.tbd in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -74,6 +80,8 @@
 			isa = PBXGroup;
 			children = (
 				88F3AD02839C5EAB2FE52978 /* Accelerate.framework */,
+				7C1A2B3D4E5F60718293A4B6 /* Metal.framework */,
+				7C1A2B3D4E5F60718293A4B8 /* MetalKit.framework */,
 				B10D73DBE60830E450A3865D /* libc++.tbd */,
 				3123085B3FBFAC93A0FCEE44 /* LlamaRuntime.xcframework */,
 			);

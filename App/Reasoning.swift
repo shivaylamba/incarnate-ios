@@ -138,7 +138,11 @@ actor GGUFReasoning: ConversationReasoningProvider {
 
     init(asset: GGUFAsset) {
         self.asset = asset
+        #if targetEnvironment(simulator)
         modelName = "\(asset.variant.name) · Q4_K_M · llama.cpp b8500 CPU"
+        #else
+        modelName = "\(asset.variant.name) · Q4_K_M · llama.cpp b8500 Metal"
+        #endif
     }
 
     func readiness() async -> String? {
@@ -150,7 +154,13 @@ actor GGUFReasoning: ConversationReasoningProvider {
         guard model == nil else { return }
         llama_backend_init()
         var parameters = llama_model_default_params()
+        // Offload all layers to Metal on device (the iphoneos slice is built with GGML_METAL=ON);
+        // the simulator slice is CPU-only.
+        #if targetEnvironment(simulator)
         parameters.n_gpu_layers = 0
+        #else
+        parameters.n_gpu_layers = 99
+        #endif
         model = asset.url.path.withCString { llama_model_load_from_file($0, parameters) }
         guard model != nil else { throw ConversationError.unavailable("llama.cpp could not load the GGUF.") }
     }

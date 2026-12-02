@@ -171,6 +171,22 @@ public struct SemanticReport: Codable, Sendable {
 }
 
 public enum SemanticPipeline {
+    /// Merges a general extraction pass with passes specialised for some kinds. A specialised pass
+    /// sees a definition and example for its kind, so when a general-pass finding of another kind
+    /// cites only rows that a specialised finding also cites, the general one is the misreading
+    /// (measured: Qwen3-1.7B's general pass labelled "I will send the report Friday" a decision
+    /// while the commitment pass got it right). General-pass findings of the specialised kinds are
+    /// dropped too, as before.
+    public static func preferSpecialised(general: [Finding], specialised: [Finding],
+                                         specialisedKinds: Set<FindingKind>) -> [Finding] {
+        let claimed = Set(specialised.flatMap { $0.evidence.map(\.segmentId) })
+        let kept = general.filter { finding in
+            !specialisedKinds.contains(finding.kind)
+                && !(!finding.evidence.isEmpty && finding.evidence.allSatisfy { claimed.contains($0.segmentId) })
+        }
+        return kept + specialised.filter { specialisedKinds.contains($0.kind) }
+    }
+
     private static func subdivide(_ chunk: TranscriptChunk) -> [TranscriptChunk] {
         if chunk.turns.count > 1 {
             let midpoint = chunk.turns.count / 2

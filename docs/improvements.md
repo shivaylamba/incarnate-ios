@@ -292,6 +292,8 @@ Branch `improvements-from-device-tests`. Core changes have unit tests (65 passin
 
 The alternating clip's text now gives 5/5, including the conditional "I can review the budget if the numbers arrive today" (status uncertain). Run-to-run variation of about one case was seen with llama-server prompt caching.
 
+**Sampling change checked on the host.** The new `GGUFReasoning` (grammar checked on the greedy token first, context sized to the chunk) and the previous one were run on the same transcripts with the same weights through llama.cpp b8500 on a 4-core Linux CPU: findings were **identical**, and total time fell from 120.3 s to 98.5 s (−18%) on `r01_alternating_script` and from 68.6 s to 57.3 s (−16%) on `r02_conditional_offer`. Only 6–9 of about 190 generated tokens per pass needed the full-vocabulary grammar pass. The per-pass timings show where the time goes: on r01, decoding 657 tokens took about 84 s and prefill about 13 s, so generated tokens dominate. The phone's share of grammar overhead should be larger, because Metal makes the model itself faster; measure with the self-test.
+
 **Compact JSON grammar (no newlines or indentation)** cut generated tokens by 37–46% and host model time by about a third, but held-out recall fell to 0.86 (P 0.73, F1 0.79), below R-2's 0.90 bar, so the app keeps the current grammar. It remains an option for a "fast mode" (`extract-eval 4b-v2-compact`).
 
 **Still needs the phone or real recordings:** latency against the 45 s target, word-timing and pause accuracy on `alternating.wav`, the 60-minute unplugged soak, an Airplane-mode run, the real-audio set (R-12) for R-5/R-7/R-11, regenerating fixtures on a Mac for the new wearer clips, Apple Foundation Models on an iPhone 15 Pro or later.

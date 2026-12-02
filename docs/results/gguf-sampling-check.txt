@@ -1,0 +1,13 @@
+r01_alternating_script: old 120.30588500200001 seconds new 98.488737737 seconds identical=true findings=6
+  action_item ctx=1536 prefix=333 tail=113 prefill=7.17s gen=183 decode=23.67s (7.7 tok/s) fullVocabSteps=6
+  commitment ctx=1536 prefix=0 tail=175 prefill=2.83s gen=191 decode=24.30s (7.9 tok/s) fullVocabSteps=9
+  decision ctx=1536 prefix=0 tail=85 prefill=1.31s gen=92 decode=12.01s (7.7 tok/s) fullVocabSteps=7
+  objective ctx=1536 prefix=0 tail=50 prefill=1.13s gen=96 decode=10.95s (8.8 tok/s) fullVocabSteps=7
+  open_question ctx=1536 prefix=0 tail=53 prefill=0.83s gen=95 decode=13.36s (7.1 tok/s) fullVocabSteps=7
+r02_conditional_offer: old 68.572261728 seconds new 57.319940356 seconds identical=true findings=2
+  action_item ctx=1280 prefix=297 tail=113 prefill=5.73s gen=141 decode=17.91s (7.9 tok/s) fullVocabSteps=6
+  commitment ctx=1280 prefix=0 tail=175 prefill=2.90s gen=199 decode=25.24s (7.9 tok/s) fullVocabSteps=8
+  decision ctx=1280 prefix=0 tail=85 prefill=1.65s gen=5 decode=0.75s (6.7 tok/s) fullVocabSteps=0
+  objective ctx=1280 prefix=0 tail=50 prefill=1.12s gen=5 decode=0.51s (9.9 tok/s) fullVocabSteps=0
+  open_question ctx=1280 prefix=0 tail=53 prefill=0.90s gen=5 decode=0.53s (9.4 tok/s) fullVocabSteps=0
+ALL IDENTICAL

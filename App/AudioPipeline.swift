@@ -622,13 +622,13 @@ enum AudioPipeline {
                 let inference = clock.now
                 let result = try await manager.process(audio: audio.samples)
                 intervals = speakerIntervals(result, duration: duration)
-                let extractor = SpeakerVector(fbank: models.fbankModel, embedding: models.embeddingModel)
+                let embedder = SpanEmbedder(manager: manager)
                 let tryAutomaticTurns = expectedSpeakerCount == nil && Set(intervals.map(\.speakerId)).count == 1
                 if tryIsolatedTurns || tryAutomaticTurns {
                     var refined: [SpeakerInterval]?
                     do {
-                        refined = try refineSpeakerTurns(audio.samples, intervals: intervals, extractor: extractor,
-                                                         expectedSpeakers: expectedSpeakerCount)
+                        refined = try await refineSpeakerTurns(audio.samples, intervals: intervals, embedder: embedder,
+                                                               expectedSpeakers: expectedSpeakerCount)
                     } catch is CancellationError { throw CancellationError() }
                     catch { failures.append("Speaker turn clustering: \(error.localizedDescription)") }
                     if let refined {
@@ -648,8 +648,8 @@ enum AudioPipeline {
                 if let wearerTemplate {
                     do {
                         await progress("Comparing eligible speech with local enrollment")
-                        wearerWindows = try wearerMatches(audio.samples, intervals: intervals, extractor: extractor,
-                                                         template: wearerTemplate)
+                        wearerWindows = try await wearerMatches(audio.samples, intervals: intervals, embedder: embedder,
+                                                               template: wearerTemplate)
                     } catch is CancellationError { throw CancellationError() }
                     catch { failures.append("Wearer matching: \(error.localizedDescription)") }
                 }
@@ -712,13 +712,15 @@ enum AudioPipeline {
         guard (240_000...480_000).contains(samples.count) else {
             throw ConversationError.invalid("Choose 15–30 seconds of clean, single-speaker enrollment audio.")
         }
-        let config = MLModelConfiguration()
-        config.computeUnits = computeUnits
-        let extractor = try SpeakerVector(fbank: model("FBank", at: assets.diarizer, configuration: config),
-                                          embedding: model("Embedding", at: assets.diarizer, configuration: config))
-        let vectors = try stride(from: 0, to: samples.count, by: 64_000).compactMap { start in
-            try extractor.vector(samples[start..<min(start + 64_000, samples.count)])
-        }
+        let manager = OfflineDiarizerManager(config: diarizerConfig(threshold: 0.6, numSpeakers: nil))
+        manager.initialize(models: try diarizerModels(assets.diarizer))
+        // Same window length as the test windows (duration mismatch hurts verification), and only
+        // windows that are mostly speech, so silence cannot dominate the template.
+        let windowMs = WearerMatch.minimumWindowMs
+        let windows = stride(from: 0, to: samples.count / 16 - windowMs + 1, by: windowMs).compactMap { start in
+            MillisecondSpan(start, start + windowMs)
+        }.filter { SpanEmbedder.speechFraction(samples, $0) >= 0.5 }
+        let vectors = try await SpanEmbedder(manager: manager).vectors(samples, spans: windows).compactMap { $0 }
         guard let template = WearerMatch.template(vectors) else {
             throw ConversationError.invalid("Enrollment needs at least three usable speech windows.")
         }
@@ -738,19 +740,16 @@ enum AudioPipeline {
         }
     }
 
-    private static func refineSpeakerTurns(_ samples: [Float], intervals: [SpeakerInterval], extractor: SpeakerVector,
-                                           expectedSpeakers: Int?) throws -> [SpeakerInterval]? {
+    private static func refineSpeakerTurns(_ samples: [Float], intervals: [SpeakerInterval], embedder: SpanEmbedder,
+                                           expectedSpeakers: Int?) async throws -> [SpeakerInterval]? {
         let timeline = SpeakerTimeline(intervals)
         guard timeline.overlap().isEmpty else { return nil }
         let turns = MillisecondSpan.union(timeline.speakers.values.flatMap { $0 })
         guard ((expectedSpeakers ?? 2) * 2...SpeakerTurnClustering.maximumTurns).contains(turns.count),
               turns.allSatisfy({ (1_500...10_000).contains($0.length) }) else { return nil }
-        var vectors: [[Double]] = []
-        for turn in turns {
-            let lower = min(samples.count, turn.startMs * 16), upper = min(samples.count, turn.endMs * 16)
-            guard let vector = try extractor.vector(samples[lower..<upper]) else { return nil }
-            vectors.append(vector)
-        }
+        let embedded = try await embedder.vectors(samples, spans: turns)
+        guard embedded.allSatisfy({ $0 != nil }) else { return nil }
+        let vectors = embedded.compactMap { $0 }
         guard let labels = SpeakerTurnClustering.labels(vectors: vectors, expectedSpeakers: expectedSpeakers) else { return nil }
         return zip(turns, labels).map { turn, label in
             SpeakerInterval(speakerId: "S\(label)", startMs: turn.startMs, endMs: turn.endMs,
@@ -759,61 +758,63 @@ enum AudioPipeline {
     }
 
     private static func wearerMatches(_ samples: [Float], intervals: [SpeakerInterval],
-                                      extractor: SpeakerVector, template: [Double]) throws -> [WearerWindow] {
+                                      embedder: SpanEmbedder, template: [Double]) async throws -> [WearerWindow] {
         let timeline = SpeakerTimeline(intervals)
-        return try MillisecondSpan.union(timeline.speakers.values.flatMap { $0 }).flatMap { span in
-            try stride(from: span.startMs, to: span.endMs, by: WearerMatch.minimumWindowMs).map { start in
-                let end = min(span.endMs, start + WearerMatch.minimumWindowMs)
-                let region = MillisecondSpan(start, end)!
-                let active = timeline.speakers.values.map { spans in
-                    spans.compactMap { $0.intersection(region)?.length }.reduce(0, +)
-                }.filter { $0 > 0 }
-                let clear = active == [region.length]
-                let lower = min(samples.count, start * 16), upper = min(samples.count, end * 16)
-                let vector = clear && region.length >= WearerMatch.minimumWindowMs
-                    ? try extractor.vector(samples[lower..<upper]) : nil
-                return WearerWindow(startMs: start, endMs: end,
-                                    decision: WearerMatch.decide(vector, template: template,
-                                                                 durationMs: region.length, overlap: !clear))
+        let windows = MillisecondSpan.union(timeline.speakers.values.flatMap { $0 }).flatMap { span in
+            stride(from: span.startMs, to: span.endMs, by: WearerMatch.minimumWindowMs).compactMap { start in
+                MillisecondSpan(start, min(span.endMs, start + WearerMatch.minimumWindowMs))
             }
+        }
+        // Only full-length windows with exactly one active speaker are embedded.
+        let clear = windows.map { region -> Bool in
+            let active = timeline.speakers.values.map { spans in
+                spans.compactMap { $0.intersection(region)?.length }.reduce(0, +)
+            }.filter { $0 > 0 }
+            return active == [region.length] && region.length >= WearerMatch.minimumWindowMs
+        }
+        let eligible = zip(windows, clear).filter(\.1).map(\.0)
+        var vectors: [Int: [Double]] = [:]
+        for (span, vector) in zip(eligible, try await embedder.vectors(samples, spans: eligible)) {
+            if let vector { vectors[span.startMs] = vector }
+        }
+        return zip(windows, clear).map { region, isClear in
+            WearerWindow(startMs: region.startMs, endMs: region.endMs,
+                         decision: WearerMatch.decide(vectors[region.startMs], template: template,
+                                                      durationMs: region.length, overlap: !isClear))
         }
     }
 
-    private struct SpeakerVector {
-        let fbank: MLModel
-        let embedding: MLModel
+    /// Speaker embeddings for arbitrary spans via FluidAudio 0.18.5 `embedSpans`, which repeats
+    /// each span to fill the 10 s model window and re-centres the filter bank on non-silent frames.
+    /// The previous extractor zero-padded spans into the window; the FBank model subtracts a mean
+    /// over all 998 frames, so the padding dominated and short spans lost the voice (FluidAudio
+    /// #968: 1–4 s AMI spans matched the right centroid 25–36% of the time, versus 81%+ tiled).
+    struct SpanEmbedder {
+        let manager: OfflineDiarizerManager
 
-        func vector(_ samples: ArraySlice<Float>) throws -> [Double]? {
+        func vectors(_ samples: [Float], spans: [MillisecondSpan]) async throws -> [[Double]?] {
             try Task.checkCancellation()
-            guard (24_000...160_000).contains(samples.count) else { return nil }
-            let audio = try MLMultiArray(shape: [1, 1, 160_000], dataType: .float32)
-            let weights = try MLMultiArray(shape: [1, 589], dataType: .float32)
-            let waveform = audio.dataPointer.assumingMemoryBound(to: Float.self)
-            let mask = weights.dataPointer.assumingMemoryBound(to: Float.self)
-            for index in 0..<audio.count { waveform[index] = 0 }
-            for (index, value) in samples.enumerated() { waveform[index] = value }
-            var activeFrames = 0
-            for frame in 0..<weights.count {
-                let midpoint = (frame * 160_000 + 80_000) / weights.count
-                let low = max(0, midpoint - 160), high = min(samples.count, midpoint + 160)
-                let active = high > low && (low..<high).reduce(Float(0)) {
-                    $0 + waveform[$1] * waveform[$1]
-                } > Float(high - low) * 0.0001
-                mask[frame] = active ? 1 : 0
-                if active { activeFrames += 1 }
+            let usable = spans.filter { $0.length >= 1_500 && $0.startMs * 16 < samples.count }
+            guard !usable.isEmpty else { return spans.map { _ in nil } }
+            let ranges = usable.map { Double($0.startMs) / 1_000 ..< Double($0.endMs) / 1_000 }
+            let output = try await manager.embedSpans(audioSource: ArrayAudioSampleSource(samples: samples), spans: ranges)
+            var byStart: [Int: [Double]] = [:]
+            for (span, vector) in zip(usable, output)
+            where !vector.isEmpty && vector.allSatisfy(\.isFinite) && vector.contains(where: { $0 != 0 }) {
+                byStart[span.startMs] = vector.map(Double.init)
             }
-            guard activeFrames >= 52 else { return nil }
-            let fbankInput = try MLDictionaryFeatureProvider(dictionary: ["audio": audio])
-            guard let features = try fbank.prediction(from: fbankInput)
-                .featureValue(for: "fbank_features")?.multiArrayValue else {
-                throw ConversationError.invalid("Missing speaker filter-bank features.")
+            return spans.map { byStart[$0.startMs] }
+        }
+
+        /// Fraction of 20 ms frames whose mean power exceeds 1e-4 (about −40 dBFS).
+        static func speechFraction(_ samples: [Float], _ span: MillisecondSpan) -> Double {
+            let lower = min(samples.count, span.startMs * 16), upper = min(samples.count, span.endMs * 16)
+            let frames = stride(from: lower, to: upper - 319, by: 320).map { start -> Bool in
+                var power: Float = 0
+                for index in start..<start + 320 { power += samples[index] * samples[index] }
+                return power / 320 > 1e-4
             }
-            let input = try MLDictionaryFeatureProvider(dictionary: ["fbank_features": features, "weights": weights])
-            guard let output = try embedding.prediction(from: input).featureValue(for: "embedding")?.multiArrayValue,
-                  output.count == 256 else {
-                throw ConversationError.invalid("Missing speaker embedding.")
-            }
-            return (0..<output.count).map { output[$0].doubleValue }
+            return frames.isEmpty ? 0 : Double(frames.filter { $0 }.count) / Double(frames.count)
         }
     }
 

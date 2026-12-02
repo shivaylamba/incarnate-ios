@@ -115,7 +115,10 @@ private struct Workbench: View {
     private var modelDirectory: URL { URL.applicationSupportDirectory.appending(path: "Models", directoryHint: .isDirectory) }
     private func ggufURL(_ variant: GGUFVariant) -> URL { modelDirectory.appending(path: variant.filename) }
     private var audioAssets: AudioAssets { AudioAssets(directory: modelDirectory.appending(path: "AudioModels")) }
-    private var wearerDirectory: URL { URL.applicationSupportDirectory.appending(path: "Wearer-v1", directoryHint: .isDirectory) }
+    // v2: templates from tiled FluidAudio 0.18.5 span embeddings. v1 templates came from zero-padded
+    // windows (a different embedding distribution) and must be re-enrolled, never reused.
+    private var wearerDirectory: URL { URL.applicationSupportDirectory.appending(path: "Wearer-v2", directoryHint: .isDirectory) }
+    private var legacyWearerDirectory: URL { URL.applicationSupportDirectory.appending(path: "Wearer-v1", directoryHint: .isDirectory) }
     private var wearerURL: URL { wearerDirectory.appending(path: "template.json") }
     private var fillerDirectory: URL { URL.applicationSupportDirectory.appending(path: "FillerProfile-v1", directoryHint: .isDirectory) }
     private var fillerURL: URL { fillerDirectory.appending(path: "profile.json") }
@@ -170,6 +173,10 @@ private struct Workbench: View {
             if FileManager.default.fileExists(atPath: fillerURL.path) {
                 do { fillerProfile = try JSONDecoder().decode(FillerProfile.self, from: Data(contentsOf: fillerURL)) }
                 catch { notice = "Could not load the local filler profile: \(error.localizedDescription)" }
+            }
+            if FileManager.default.fileExists(atPath: legacyWearerDirectory.path) {
+                try? FileManager.default.removeItem(at: legacyWearerDirectory)
+                notice = "The wearer template was deleted because the speaker-embedding method changed. Enroll again to use wearer matching."
             }
             if FileManager.default.fileExists(atPath: wearerURL.path) {
                 do { wearerTemplate = try JSONDecoder().decode([Double].self, from: Data(contentsOf: wearerURL)) }

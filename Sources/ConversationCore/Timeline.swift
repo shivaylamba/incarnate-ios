@@ -47,6 +47,21 @@ public struct SpeakerTimeline: Sendable {
         return (first.0, nil)
     }
 
+    /// The speaker's speech with every other speaker's activity removed (clean, single-talker).
+    public func soloSpans(for speaker: String) -> [MillisecondSpan] {
+        let others = MillisecondSpan.union(speakers.filter { $0.key != speaker }.flatMap(\.value))
+        return (speakers[speaker] ?? []).flatMap { span -> [MillisecondSpan] in
+            var pieces: [MillisecondSpan] = []
+            var cursor = span.startMs
+            for cut in others where cut.endMs > cursor && cut.startMs < span.endMs {
+                if let piece = MillisecondSpan(cursor, cut.startMs) { pieces.append(piece) }
+                cursor = max(cursor, cut.endMs)
+            }
+            if let tail = MillisecondSpan(cursor, span.endMs) { pieces.append(tail) }
+            return pieces
+        }
+    }
+
     public func overlap(in region: MillisecondSpan? = nil) -> [MillisecondSpan] {
         let sets = speakers.sorted { $0.key < $1.key }.map(\.value)
         var overlaps: [MillisecondSpan] = []

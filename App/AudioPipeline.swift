@@ -96,6 +96,8 @@ struct AudioReport: Codable, Sendable {
     let clusteringThreshold: Double
     let expectedSpeakerCount: Int?
     let wearerWindows: [WearerWindow]?
+    /// Session-level wearer decision (one speaker at most, or absent/abstain); nil when not run.
+    let wearerSession: WearerSession.Decision?
     let metricsSeconds: Double
     let endToEndSeconds: Double
     let modelBytes: Int64
@@ -309,10 +311,18 @@ enum AudioPipeline {
     ///   20.3% to 18.3% in FluidAudio's benchmark, at roughly twice the segmentation cost.
     /// - Zero-vote re-embedding recovers short turns that were absorbed into a neighbour (#751).
     /// - Chunk embeddings enable clean per-speaker centroids for wearer matching (#1018).
+    /// - Constrained assignment keeps two local speakers in one window on different clusters (#802).
     static func diarizerConfig(threshold: Double, numSpeakers: Int?) -> OfflineDiarizerConfig {
         var config = OfflineDiarizerConfig.default
         config.clustering.threshold = threshold
-        config.clustering.numSpeakers = numSpeakers
+        // A supplied count is a min/max bound, not `numSpeakers`: the bound only re-clusters when the
+        // automatic count disagrees, so a correct automatic partition keeps constrained assignment.
+        config.clustering.minSpeakers = numSpeakers
+        config.clustering.maxSpeakers = numSpeakers
+        config.clustering.constrainedAssignment = true
+        // ~13 MB per 10 s window in a batch: 32 peaks near 400 MB (jetsam risk on iPhone), 8 near 100 MB,
+        // with identical output.
+        config.segmentation.batchSize = 8
         config.segmentation.stepRatio = 0.1
         config.embedding.minSegmentDurationSeconds = 0
         config.zeroVoteReembed = OfflineDiarizerConfig.ZeroVoteReembed(enabled: true)
@@ -572,6 +582,7 @@ enum AudioPipeline {
         var appleOutput: [SpeechTranscriber.Result]?
         var intervals: [SpeakerInterval] = []
         var wearerWindows: [WearerWindow]?
+        var wearerSession: WearerSession.Decision?
         var asrLoad: Double?, asr: Double?, diarizationLoad: Double?, diarization: Double?
         var failures: [String] = []
         if speechProvider == .apple {
@@ -634,7 +645,8 @@ enum AudioPipeline {
                     if let refined {
                         intervals = refined
                     } else if let expectedSpeakerCount {
-                        config.clustering.numSpeakers = expectedSpeakerCount
+                        config.clustering.minSpeakers = expectedSpeakerCount
+                        config.clustering.maxSpeakers = expectedSpeakerCount
                         let fallback = OfflineDiarizerManager(config: config)
                         fallback.initialize(models: models)
                         do {
@@ -648,8 +660,10 @@ enum AudioPipeline {
                 if let wearerTemplate {
                     do {
                         await progress("Comparing eligible speech with local enrollment")
-                        wearerWindows = try await wearerMatches(audio.samples, intervals: intervals, embedder: embedder,
-                                                               template: wearerTemplate)
+                        let matched = try await wearerMatches(audio.samples, intervals: intervals,
+                                                              embedder: embedder, template: wearerTemplate)
+                        wearerSession = matched.0
+                        wearerWindows = matched.1
                     } catch is CancellationError { throw CancellationError() }
                     catch { failures.append("Wearer matching: \(error.localizedDescription)") }
                 }
@@ -680,6 +694,7 @@ enum AudioPipeline {
             diarizationLoadSeconds: diarizationLoad, diarizationSeconds: diarization, clusteringThreshold: clusteringThreshold,
             expectedSpeakerCount: expectedSpeakerCount,
             wearerWindows: wearerWindows,
+            wearerSession: wearerSession,
             metricsSeconds: metricSeconds, endToEndSeconds: seconds(began.duration(to: clock.now)),
             modelBytes: assets.totalBytes(), peakProcessBytes: peak, stageErrors: failures)
     }
@@ -757,31 +772,53 @@ enum AudioPipeline {
         }
     }
 
-    private static func wearerMatches(_ samples: [Float], intervals: [SpeakerInterval],
-                                      embedder: SpanEmbedder, template: [Double]) async throws -> [WearerWindow] {
+    /// Closed-set wearer matching (see `WearerSession`): one centroid per diarized speaker from its
+    /// solo speech, a session decision with a margin over the runner-up, then per-window decisions
+    /// that must beat every other speaker's centroid. Other speakers' vectors stay in memory only.
+    private static func wearerMatches(_ samples: [Float], intervals: [SpeakerInterval], embedder: SpanEmbedder,
+                                      template: [Double]) async throws -> (WearerSession.Decision, [WearerWindow]) {
         let timeline = SpeakerTimeline(intervals)
+        var speakers: [WearerSession.Speaker] = []
+        for speaker in timeline.speakers.keys.sorted() {
+            let solo = timeline.soloSpans(for: speaker)
+            // Up to eight of the longest solo pieces, each at most one 10 s model window.
+            let pieces = solo.flatMap { span in
+                stride(from: span.startMs, to: span.endMs, by: 10_000).compactMap { MillisecondSpan($0, min(span.endMs, $0 + 10_000)) }
+            }.filter { $0.length >= 1_500 }.sorted { ($0.length, $1.startMs) > ($1.length, $0.startMs) }.prefix(8)
+            let vectors = try await embedder.vectors(samples, spans: Array(pieces)).compactMap { $0 }
+            if let centroid = WearerSession.centroid(vectors) {
+                speakers.append(WearerSession.Speaker(speakerId: speaker, centroid: centroid,
+                                                      cleanMs: solo.reduce(0) { $0 + $1.length }))
+            }
+        }
+        let session = WearerSession.decideSession(template: template, speakers: speakers)
+
         let windows = MillisecondSpan.union(timeline.speakers.values.flatMap { $0 }).flatMap { span in
             stride(from: span.startMs, to: span.endMs, by: WearerMatch.minimumWindowMs).compactMap { start in
                 MillisecondSpan(start, min(span.endMs, start + WearerMatch.minimumWindowMs))
             }
         }
-        // Only full-length windows with exactly one active speaker are embedded.
-        let clear = windows.map { region -> Bool in
-            let active = timeline.speakers.values.map { spans in
-                spans.compactMap { $0.intersection(region)?.length }.reduce(0, +)
-            }.filter { $0 > 0 }
-            return active == [region.length] && region.length >= WearerMatch.minimumWindowMs
+        // The single speaker active for the whole window, else nil (overlap or partial coverage).
+        let owners = windows.map { region -> String? in
+            let active = timeline.speakers.compactMap { id, spans -> (String, Int)? in
+                let covered = spans.compactMap { $0.intersection(region)?.length }.reduce(0, +)
+                return covered > 0 ? (id, covered) : nil
+            }
+            guard active.count == 1, active[0].1 == region.length, region.length >= WearerMatch.minimumWindowMs else { return nil }
+            return active[0].0
         }
-        let eligible = zip(windows, clear).filter(\.1).map(\.0)
+        let eligible = zip(windows, owners).filter { $0.1 != nil }.map(\.0)
         var vectors: [Int: [Double]] = [:]
         for (span, vector) in zip(eligible, try await embedder.vectors(samples, spans: eligible)) {
             if let vector { vectors[span.startMs] = vector }
         }
-        return zip(windows, clear).map { region, isClear in
+        let decisions = zip(windows, owners).map { region, owner in
             WearerWindow(startMs: region.startMs, endMs: region.endMs,
-                         decision: WearerMatch.decide(vectors[region.startMs], template: template,
-                                                      durationMs: region.length, overlap: !isClear))
+                         decision: WearerSession.decideWindow(vectors[region.startMs], template: template,
+                                                              windowSpeakerId: owner, session: session,
+                                                              speakers: speakers, durationMs: region.length))
         }
+        return (session, decisions)
     }
 
     /// Speaker embeddings for arbitrary spans via FluidAudio 0.18.5 `embedSpans`, which repeats

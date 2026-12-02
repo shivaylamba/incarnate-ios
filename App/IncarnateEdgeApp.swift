@@ -476,6 +476,9 @@ private struct Workbench: View {
                     Section("Wearer matching · experimental") {
                         Text("Conservative matching: at least three seconds of single-speaker activity. Uncertain windows abstain.")
                             .font(.footnote).foregroundStyle(.secondary)
+                        if let session = report.wearerSession {
+                            LabeledContent("Session decision", value: Self.wearerSessionText(session))
+                        }
                         if windows.isEmpty { Text("No eligible diarized speech.") }
                         ForEach(windows) { window in
                             LabeledContent("\(timeText(Double(window.startMs) / 1_000)) – \(timeText(Double(window.endMs) / 1_000))",
@@ -947,6 +950,15 @@ private struct Workbench: View {
                 replayStatus = "Failed"
                 notice = error.localizedDescription
             }
+        }
+    }
+
+    private static func wearerSessionText(_ decision: WearerSession.Decision) -> String {
+        func two(_ value: Double) -> String { value.formatted(.number.precision(.fractionLength(2))) }
+        switch decision {
+        case .wearer(let id, let score, let margin): return "\(id) · cosine \(two(score)), lead \(two(margin))"
+        case .absent(let best): return "Wearer absent" + (best.map { " · best \(two($0))" } ?? "")
+        case .abstain(let reason): return "Abstained · \(reason)"
         }
     }
 

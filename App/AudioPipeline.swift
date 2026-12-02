@@ -304,7 +304,14 @@ enum AudioPipeline {
     /// in FluidAudio 0.13+, so cleanup must be awaited and cannot live in a `defer`.
     private static func withASR<T>(_ assets: AudioAssets, _ body: (AsrManager) async throws -> T) async throws -> T {
         let manager = AsrManager()
-        try await manager.loadModels(asrModels(assets.asr))
+        do {
+            try await manager.loadModels(asrModels(assets.asr, computeUnits: computeUnits))
+        } catch {
+            guard computeUnits != .cpuOnly else { throw error }
+            // FluidAudio #828: a quantized Parakeet encoder failed to load on A16 (iPhone 14 Pro /
+            // iPhone 15). Fall back to the CPU, which the simulator runs measured, rather than fail.
+            try await manager.loadModels(asrModels(assets.asr, computeUnits: .cpuOnly))
+        }
         do {
             let value = try await body(manager)
             await manager.cleanup()
@@ -902,7 +909,7 @@ enum AudioPipeline {
         try MLModel(contentsOf: directory.appending(path: "\(name).mlmodelc"), configuration: configuration)
     }
 
-    private static func asrModels(_ directory: URL) throws -> AsrModels {
+    private static func asrModels(_ directory: URL, computeUnits: MLComputeUnits) throws -> AsrModels {
         let configuration = MLModelConfiguration()
         configuration.computeUnits = computeUnits
         let data = try Data(contentsOf: directory.appending(path: "parakeet_v3_vocab.json"))

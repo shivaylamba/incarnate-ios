@@ -263,3 +263,35 @@ BUNDLE_ID=<bundle id> DEVICE=<udid> scripts/device-selftest.sh --no-install -- -
 ```
 
 Results land in `.local/SelfTest/<timestamp>/results.json` with per-case predictions, misses, raw model output for the speech-to-findings step, word timings and speaker intervals.
+
+## 7. Status after the first implementation pass (2 December 2026)
+
+Branch `improvements-from-device-tests`. Core changes have unit tests (65 passing on Linux). The iOS app code has not been built on a Mac yet; the GGUF actor was type-checked in Swift 6 mode and linked against llama.cpp b8500 on Linux. Quality numbers are from the host harness (`extract-eval`, Qwen3-4B-Instruct-2507, greedy decoding); they need confirming on the phone with the self-test.
+
+| Item | Status | What changed | Evidence so far |
+| --- | --- | --- | --- |
+| R-1 | Done, needs device check | First launch picks Qwen3-4B when available memory ≥ size + 900 MB + 300 MB, else 1.7B with a message; 1.7B labelled "low memory fallback, lower accuracy". `-SimulateAvailableMemoryMB N` tests the fallback. | `ModelSizingTests` (iPhone 15's 4,264 MB → 4B) |
+| R-2 | Partly done, needs device | Per-pass prefill/decode timing and token counts in the self-test; context sized to the chunk; grammar checked on the greedy token first and on the full vocabulary only when rejected (llama.cpp `common_sampler_sample`); per-pass progress in the UI. Compact JSON measured but **not adopted** (see below). | Phone timing not measured yet |
+| R-3 | Done on host | Self-assigned first-person "action items" become commitments (uncertain if conditional); self-assigned requests keep their kind without an owner; an offer and its action item, or a request and its acceptance, are no longer counted twice; refusals are not open commitments; example-ID copies counted. Commitment prompt covers offers ("I can X if Y"). `Fixtures/DeviceRegressionGold.json` added. | See table below |
+| R-5 | Instrumented | `-SelfTestExpectedSpeakers N`, `-SelfTestCompareExpectedSpeakers`. Nemotron batch comparison not done. | Needs real audio (R-12) |
+| R-6 | Done, needs device check | Word grouping moved to `ConversationCore.ASRWordGrouping`: punctuation does not extend a word, spans clamped to detected speech and capped at 1.2 s (`word_span_trimmed` flag), rows split at sentence ends (12+ words) with a 48-word hard cap. | `WordGroupingTests` reproduce the "Friday." 1840–4240 ms trace |
+| R-7 | Partly done | Session decision "Need N more seconds of your voice"; two longer fixtures (`wearer-long`, `wearer-mixed`) in `make-audio-fixtures.py`. Calibration needs real enrollments. | `WearerSessionTests` |
+| R-8 | Instrumented | Pause timing (±150 ms) and WPM scored against the fixture schedule; trace bytes per minute with and without words. | `TimingEvaluationTests` |
+| R-9 | Instrumented | 30 s samples (thermal, battery, memory, stage); `-SelfTestSoakMinutes N` with battery %/hour and time per thermal state. | Needs an unplugged run |
+| R-10 | Partly done | Network path record and a log of any URLSession request during the self-test. BYOM not done (scope decision needed). | Needs an Airplane-mode run |
+| R-11 | Instrumented | `<clip>.assemblyai.json` reference: WER with and without fillers, DER, word-start error, filler recall. | `ReferenceTranscriptTests` |
+| R-15 | Done | Settings › Diagnostics › Run self-test (debug and TestFlight) with Share results; gold sets bundled; README device prerequisites. | — |
+
+**Extraction quality, host harness (P / R / F1):**
+
+| Gold set | v2.1 (before) | v2.2 (this branch) |
+| --- | --- | --- |
+| Main, 12 items | 0.67 / 1.00 / 0.80 | **0.75 / 1.00 / 0.86** |
+| Held-out, 22 items | 0.64 / 0.95 / 0.76 | 0.62 / 0.95 / 0.75 before the refusal rule; final rerun pending |
+| Device regression, 8 items | — | 1.00 / 1.00 / 1.00 (rules were written against this set, so it is not independent) |
+
+The alternating clip's text now gives 5/5, including the conditional "I can review the budget if the numbers arrive today" (status uncertain). Run-to-run variation of about one case was seen with llama-server prompt caching.
+
+**Compact JSON grammar (no newlines or indentation)** cut generated tokens by 37–46% and host model time by about a third, but held-out recall fell to 0.86 (P 0.73, F1 0.79), below R-2's 0.90 bar, so the app keeps the current grammar. It remains an option for a "fast mode" (`extract-eval 4b-v2-compact`).
+
+**Still needs the phone or real recordings:** latency against the 45 s target, word-timing and pause accuracy on `alternating.wav`, the 60-minute unplugged soak, an Airplane-mode run, the real-audio set (R-12) for R-5/R-7/R-11, regenerating fixtures on a Mac for the new wearer clips, Apple Foundation Models on an iPhone 15 Pro or later.

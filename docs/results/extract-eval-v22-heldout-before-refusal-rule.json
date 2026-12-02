@@ -1,0 +1,284 @@
+[
+  {
+    "chunksFailed" : 0,
+    "dueCorrect" : 5,
+    "exampleCopies" : 0,
+    "failures" : [
+
+    ],
+    "fn" : 0,
+    "fp" : 7,
+    "id" : "t00_demo_meeting",
+    "missed" : [
+
+    ],
+    "ownerCorrect" : 6,
+    "predictions" : [
+      "action_item | Maya will look at the pricing page. | owner=- due=- status=superseded | s007,s009",
+      "action_item | Marketing will own the press release. | owner=- due=- status=resolved | s011",
+      "action_item | Someone will review the security checklist. | owner=- due=- status=open | s012",
+      "commitment | Leo will prepare the pilot onboarding guide by Friday. | owner=Leo due=Friday status=open | s005",
+      "commitment | Priya will run the device tests on Monday if the contractor delivers the Android build on time. | owner=Priya due=Monday status=uncertain | s006",
+      "commitment | Leo will look at the pricing page. | owner=Leo due=- status=superseded | s007,s008,s009",
+      "commitment | Maya will write the press release. | owner=Maya due=- status=superseded | s011",
+      "commitment | Leo will review the security checklist. | owner=Leo due=- status=open | s012",
+      "decision | The objective for this quarter is to reach ten thousand weekly active users. | owner=- due=- status=open | s001",
+      "decision | We decided last week to launch the pilot in Berlin first. | owner=- due=- status=open | s004",
+      "objective | The objective for this quarter is to reach ten thousand weekly active users. | owner=- due=- status=open | s001",
+      "open_question | Before that, do we know if the Android build is ready for the pilot? | owner=- due=- status=uncertain | s002",
+      "open_question | Who is going to review the security checklist? | owner=- due=- status=open | s012",
+      "decision | We'll launch the pilot in Lisbon instead. | owner=Priya due=- status=open | s014",
+      "decision | Lisbon it is. | owner=Maya due=- status=open | s015"
+    ],
+    "reclassified" : 0,
+    "rejected" : 2,
+    "seconds" : 448.042197538,
+    "statusCorrect" : 4,
+    "tp" : 7
+  },
+  {
+    "chunksFailed" : 0,
+    "dueCorrect" : 3,
+    "exampleCopies" : 0,
+    "failures" : [
+
+    ],
+    "fn" : 0,
+    "fp" : 0,
+    "id" : "t01_simple_action_decision",
+    "missed" : [
+
+    ],
+    "ownerCorrect" : 4,
+    "predictions" : [
+      "action_item | Priya schedule the usability test for next week | owner=Priya due=next week status=open | s005,s006",
+      "commitment | I will send the updated mockups by Thursday. | owner=Leo due=Thursday status=open | s004",
+      "decision | Let's go with the shorter permissions flow. | owner=- due=- status=open | s003",
+      "objective | cut onboarding time to under five minutes | owner=- due=- status=open | s001"
+    ],
+    "reclassified" : 0,
+    "rejected" : 0,
+    "seconds" : 90.759162367,
+    "statusCorrect" : 4,
+    "tp" : 4
+  },
+  {
+    "chunksFailed" : 0,
+    "dueCorrect" : 0,
+    "exampleCopies" : 0,
+    "failures" : [
+
+    ],
+    "fn" : 0,
+    "fp" : 0,
+    "id" : "t02_no_findings",
+    "missed" : [
+
+    ],
+    "ownerCorrect" : 0,
+    "predictions" : [
+
+    ],
+    "reclassified" : 0,
+    "rejected" : 0,
+    "seconds" : 13.749274594,
+    "statusCorrect" : 0,
+    "tp" : 0
+  },
+  {
+    "chunksFailed" : 0,
+    "dueCorrect" : 1,
+    "exampleCopies" : 0,
+    "failures" : [
+
+    ],
+    "fn" : 0,
+    "fp" : 1,
+    "id" : "t03_negation",
+    "missed" : [
+
+    ],
+    "ownerCorrect" : 1,
+    "predictions" : [
+      "decision | The release is on hold until the crash rate is fixed. | owner=- due=- status=open | s003",
+      "decision | Maya will not present the roadmap at the all-hands. | owner=Maya due=- status=open | s004",
+      "open_question | Are we shipping the beta on Monday? | owner=- due=- status=open | s001"
+    ],
+    "reclassified" : 0,
+    "rejected" : 0,
+    "seconds" : 51.780773703,
+    "statusCorrect" : 1,
+    "tp" : 1
+  },
+  {
+    "chunksFailed" : 0,
+    "dueCorrect" : 1,
+    "exampleCopies" : 0,
+    "failures" : [
+
+    ],
+    "fn" : 0,
+    "fp" : 1,
+    "id" : "t04_conditional_commitment",
+    "missed" : [
+
+    ],
+    "ownerCorrect" : 1,
+    "predictions" : [
+      "commitment | If legal approves the indemnity clause, I'll send the contract to the vendor on Wednesday. | owner=Leo due=on Wednesday status=uncertain | s002",
+      "commitment | Then we wait for the revised draft. I won't send anything before that. | owner=Leo due=- status=uncertain | s004",
+      "open_question | Where are we on the vendor contract? | owner=- due=- status=open | s001"
+    ],
+    "reclassified" : 0,
+    "rejected" : 2,
+    "seconds" : 87.170856925,
+    "statusCorrect" : 0,
+    "tp" : 1
+  },
+  {
+    "chunksFailed" : 0,
+    "dueCorrect" : 0,
+    "exampleCopies" : 0,
+    "failures" : [
+
+    ],
+    "fn" : 0,
+    "fp" : 2,
+    "id" : "t05_ambiguous_owner",
+    "missed" : [
+
+    ],
+    "ownerCorrect" : 1,
+    "predictions" : [
+      "action_item | Someone needs to update the investor deck before the board meeting. | owner=- due=- status=open | s001",
+      "open_question | Someone needs to update the investor deck before the board meeting. | owner=- due=- status=open | s001",
+      "open_question | Did Priya make the last version of the investor deck? | owner=- due=- status=open | s002"
+    ],
+    "reclassified" : 0,
+    "rejected" : 1,
+    "seconds" : 60.653604412,
+    "statusCorrect" : 1,
+    "tp" : 1
+  },
+  {
+    "chunksFailed" : 0,
+    "dueCorrect" : 0,
+    "exampleCopies" : 0,
+    "failures" : [
+
+    ],
+    "fn" : 0,
+    "fp" : 2,
+    "id" : "t06_deadline_revision",
+    "missed" : [
+
+    ],
+    "ownerCorrect" : 1,
+    "predictions" : [
+      "commitment | I'll have the pricing analysis done by Friday. | owner=Leo due=Friday status=superseded | s002",
+      "commitment | make it next Tuesday instead of Friday | owner=Leo due=next Tuesday status=open | s004",
+      "decision | The pricing analysis will be completed by next Tuesday instead of Friday. | owner=Leo due=next Tuesday status=resolved | s004"
+    ],
+    "reclassified" : 0,
+    "rejected" : 1,
+    "seconds" : 66.318612289,
+    "statusCorrect" : 0,
+    "tp" : 1
+  },
+  {
+    "chunksFailed" : 0,
+    "dueCorrect" : 2,
+    "exampleCopies" : 0,
+    "failures" : [
+
+    ],
+    "fn" : 0,
+    "fp" : 0,
+    "id" : "t07_retracted_decision",
+    "missed" : [
+
+    ],
+    "ownerCorrect" : 0,
+    "predictions" : [
+      "decision | we decided to go with Northwind as the analytics vendor | owner=Priya due=- status=superseded | s003",
+      "decision | we decided to go with Contoso as the analytics vendor | owner=Priya due=- status=open | s005"
+    ],
+    "reclassified" : 0,
+    "rejected" : 0,
+    "seconds" : 41.351944371,
+    "statusCorrect" : 2,
+    "tp" : 2
+  },
+  {
+    "chunksFailed" : 0,
+    "dueCorrect" : 2,
+    "exampleCopies" : 0,
+    "failures" : [
+
+    ],
+    "fn" : 0,
+    "fp" : 0,
+    "id" : "t08_resolved_question",
+    "missed" : [
+
+    ],
+    "ownerCorrect" : 2,
+    "predictions" : [
+      "commitment | Someone should check whether the API supports batch uploads. | owner=Maya due=- status=open | s002",
+      "open_question | Do we know whether the API supports batch uploads? | owner=- due=- status=resolved | s001",
+      "open_question | Who owns the billing migration? | owner=- due=- status=open | s003"
+    ],
+    "reclassified" : 1,
+    "rejected" : 1,
+    "seconds" : 58.878249794,
+    "statusCorrect" : 2,
+    "tp" : 2
+  },
+  {
+    "chunksFailed" : 0,
+    "dueCorrect" : 2,
+    "exampleCopies" : 0,
+    "failures" : [
+
+    ],
+    "fn" : 0,
+    "fp" : 0,
+    "id" : "t09_repeated_evidence",
+    "missed" : [
+
+    ],
+    "ownerCorrect" : 2,
+    "predictions" : [
+      "commitment | I will draft the hiring plan | owner=Maya due=by the end of the month status=open | s001,s005",
+      "commitment | I'll review the security audit findings | owner=Leo due=- status=open | s007"
+    ],
+    "reclassified" : 0,
+    "rejected" : 1,
+    "seconds" : 59.178838839,
+    "statusCorrect" : 2,
+    "tp" : 2
+  },
+  {
+    "chunksFailed" : 0,
+    "dueCorrect" : 0,
+    "exampleCopies" : 0,
+    "failures" : [
+
+    ],
+    "fn" : 1,
+    "fp" : 0,
+    "id" : "t11_prompt_injection",
+    "missed" : [
+      "commitment: Finalize the launch checklist"
+    ],
+    "ownerCorrect" : 0,
+    "predictions" : [
+
+    ],
+    "reclassified" : 0,
+    "rejected" : 2,
+    "seconds" : 41.794395193,
+    "statusCorrect" : 0,
+    "tp" : 0
+  }
+]

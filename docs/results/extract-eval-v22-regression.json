@@ -1,0 +1,100 @@
+[
+  {
+    "chunksFailed" : 0,
+    "dueCorrect" : 5,
+    "exampleCopies" : 0,
+    "failures" : [
+
+    ],
+    "fn" : 0,
+    "fp" : 0,
+    "id" : "r01_alternating_script",
+    "missed" : [
+
+    ],
+    "ownerCorrect" : 5,
+    "predictions" : [
+      "commitment | I will send the pilot report on Friday. | owner=A due=Friday status=open | s001",
+      "action_item | Please bring the new prototype to the review. | owner=- due=- status=open | s006",
+      "commitment | I can review the budget if the numbers arrive today. | owner=A due=today status=uncertain | s005",
+      "decision | We decided to use the blue prototype. | owner=- due=- status=open | s002",
+      "objective | Our objective is to launch the pilot this month. | owner=- due=- status=open | s003",
+      "open_question | Who owns the budget for the next round? | owner=- due=- status=open | s004"
+    ],
+    "reclassified" : 1,
+    "rejected" : 0,
+    "seconds" : 147.699788108,
+    "statusCorrect" : 5,
+    "tp" : 5
+  },
+  {
+    "chunksFailed" : 0,
+    "dueCorrect" : 2,
+    "exampleCopies" : 0,
+    "failures" : [
+
+    ],
+    "fn" : 0,
+    "fp" : 0,
+    "id" : "r02_conditional_offer",
+    "missed" : [
+
+    ],
+    "ownerCorrect" : 2,
+    "predictions" : [
+      "commitment | I can tidy the slides tonight if you send me the latest numbers. | owner=Omar due=tonight status=uncertain | s002",
+      "commitment | I'll send the numbers after lunch. | owner=Nina due=after lunch status=open | s003"
+    ],
+    "reclassified" : 0,
+    "rejected" : 0,
+    "seconds" : 59.809983032,
+    "statusCorrect" : 2,
+    "tp" : 2
+  },
+  {
+    "chunksFailed" : 0,
+    "dueCorrect" : 0,
+    "exampleCopies" : 0,
+    "failures" : [
+
+    ],
+    "fn" : 0,
+    "fp" : 0,
+    "id" : "r03_request_not_decision",
+    "missed" : [
+
+    ],
+    "ownerCorrect" : 1,
+    "predictions" : [
+      "action_item | Omar should book the big room for Thursday's review | owner=Omar due=- status=open | s001,s002"
+    ],
+    "reclassified" : 0,
+    "rejected" : 1,
+    "seconds" : 52.489122354,
+    "statusCorrect" : 1,
+    "tp" : 1
+  },
+  {
+    "chunksFailed" : 0,
+    "dueCorrect" : 0,
+    "exampleCopies" : 0,
+    "failures" : [
+
+    ],
+    "fn" : 0,
+    "fp" : 0,
+    "id" : "r04_negation_no_commitment",
+    "missed" : [
+
+    ],
+    "ownerCorrect" : 0,
+    "predictions" : [
+      "open_question | Did finance renew the analytics licence? | owner=- due=- status=open | s001"
+    ],
+    "reclassified" : 0,
+    "rejected" : 0,
+    "seconds" : 24.491791833,
+    "statusCorrect" : 0,
+    "tp" : 0
+  }
+]

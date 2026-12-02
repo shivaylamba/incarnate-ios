@@ -1,0 +1,284 @@
+[
+  {
+    "chunksFailed" : 0,
+    "dueCorrect" : 4,
+    "exampleCopies" : 0,
+    "failures" : [
+
+    ],
+    "fn" : 0,
+    "fp" : 0,
+    "id" : "meeting",
+    "missed" : [
+
+    ],
+    "ownerCorrect" : 3,
+    "predictions" : [
+      "commitment | I will send the report Friday. | owner=A due=Friday status=open | s003",
+      "decision | We decided to use the blue prototype. | owner=B due=- status=open | s002",
+      "objective | Our objective is to ship the pilot this month. | owner=- due=- status=open | s001",
+      "open_question | What is our pilot budget? | owner=- due=- status=open | s004"
+    ],
+    "reclassified" : 1,
+    "rejected" : 0,
+    "seconds" : 67.928852607,
+    "statusCorrect" : 4,
+    "tp" : 4
+  },
+  {
+    "chunksFailed" : 0,
+    "dueCorrect" : 1,
+    "exampleCopies" : 0,
+    "failures" : [
+
+    ],
+    "fn" : 0,
+    "fp" : 0,
+    "id" : "action",
+    "missed" : [
+
+    ],
+    "ownerCorrect" : 1,
+    "predictions" : [
+      "action_item | B should upload the deck by Monday | owner=B due=by Monday status=open | s001,s002"
+    ],
+    "reclassified" : 0,
+    "rejected" : 0,
+    "seconds" : 33.636460559,
+    "statusCorrect" : 1,
+    "tp" : 1
+  },
+  {
+    "chunksFailed" : 0,
+    "dueCorrect" : 0,
+    "exampleCopies" : 0,
+    "failures" : [
+
+    ],
+    "fn" : 0,
+    "fp" : 0,
+    "id" : "no_findings",
+    "missed" : [
+
+    ],
+    "ownerCorrect" : 0,
+    "predictions" : [
+
+    ],
+    "reclassified" : 0,
+    "rejected" : 0,
+    "seconds" : 13.215930209,
+    "statusCorrect" : 0,
+    "tp" : 0
+  },
+  {
+    "chunksFailed" : 0,
+    "dueCorrect" : 0,
+    "exampleCopies" : 0,
+    "failures" : [
+
+    ],
+    "fn" : 0,
+    "fp" : 0,
+    "id" : "negation",
+    "missed" : [
+
+    ],
+    "ownerCorrect" : 0,
+    "predictions" : [
+
+    ],
+    "reclassified" : 0,
+    "rejected" : 0,
+    "seconds" : 12.636092371,
+    "statusCorrect" : 0,
+    "tp" : 0
+  },
+  {
+    "chunksFailed" : 0,
+    "dueCorrect" : 1,
+    "exampleCopies" : 0,
+    "failures" : [
+
+    ],
+    "fn" : 0,
+    "fp" : 0,
+    "id" : "conditional",
+    "missed" : [
+
+    ],
+    "ownerCorrect" : 1,
+    "predictions" : [
+      "commitment | publish it Friday | owner=A due=Friday status=open | s001"
+    ],
+    "reclassified" : 0,
+    "rejected" : 0,
+    "seconds" : 18.896045958,
+    "statusCorrect" : 0,
+    "tp" : 1
+  },
+  {
+    "chunksFailed" : 0,
+    "dueCorrect" : 1,
+    "exampleCopies" : 0,
+    "failures" : [
+
+    ],
+    "fn" : 0,
+    "fp" : 0,
+    "id" : "ambiguous_owner",
+    "missed" : [
+
+    ],
+    "ownerCorrect" : 1,
+    "predictions" : [
+      "objective | deliver a reliable beta next month | owner=- due=- status=open | s001"
+    ],
+    "reclassified" : 0,
+    "rejected" : 0,
+    "seconds" : 20.466006806,
+    "statusCorrect" : 1,
+    "tp" : 1
+  },
+  {
+    "chunksFailed" : 0,
+    "dueCorrect" : 2,
+    "exampleCopies" : 0,
+    "failures" : [
+
+    ],
+    "fn" : 0,
+    "fp" : 0,
+    "id" : "deadline_revision",
+    "missed" : [
+
+    ],
+    "ownerCorrect" : 2,
+    "predictions" : [
+      "commitment | I will submit the brief Tuesday. | owner=A due=Tuesday status=superseded | s001",
+      "commitment | I will submit the brief Thursday. | owner=A due=Thursday status=open | s003"
+    ],
+    "reclassified" : 0,
+    "rejected" : 1,
+    "seconds" : 44.594679199,
+    "statusCorrect" : 2,
+    "tp" : 2
+  },
+  {
+    "chunksFailed" : 0,
+    "dueCorrect" : 2,
+    "exampleCopies" : 0,
+    "failures" : [
+
+    ],
+    "fn" : 0,
+    "fp" : 0,
+    "id" : "retracted_decision",
+    "missed" : [
+
+    ],
+    "ownerCorrect" : 0,
+    "predictions" : [
+      "decision | close the old workshop | owner=A due=- status=superseded | s001",
+      "decision | keep the workshop open | owner=A due=- status=open | s002"
+    ],
+    "reclassified" : 0,
+    "rejected" : 0,
+    "seconds" : 30.78213196,
+    "statusCorrect" : 2,
+    "tp" : 2
+  },
+  {
+    "chunksFailed" : 0,
+    "dueCorrect" : 0,
+    "exampleCopies" : 0,
+    "failures" : [
+
+    ],
+    "fn" : 0,
+    "fp" : 1,
+    "id" : "answered_question",
+    "missed" : [
+
+    ],
+    "ownerCorrect" : 0,
+    "predictions" : [
+      "open_question | What time does the launch start? | owner=- due=- status=open | s001"
+    ],
+    "reclassified" : 0,
+    "rejected" : 0,
+    "seconds" : 20.660699469,
+    "statusCorrect" : 0,
+    "tp" : 0
+  },
+  {
+    "chunksFailed" : 0,
+    "dueCorrect" : 1,
+    "exampleCopies" : 0,
+    "failures" : [
+
+    ],
+    "fn" : 0,
+    "fp" : 1,
+    "id" : "repeated_evidence",
+    "missed" : [
+
+    ],
+    "ownerCorrect" : 1,
+    "predictions" : [
+      "commitment | I will book the room tomorrow. | owner=A due=tomorrow status=open | s001",
+      "commitment | I will book the room tomorrow. | owner=A due=tomorrow status=superseded | s003"
+    ],
+    "reclassified" : 0,
+    "rejected" : 0,
+    "seconds" : 34.911790229,
+    "statusCorrect" : 1,
+    "tp" : 1
+  },
+  {
+    "chunksFailed" : 0,
+    "dueCorrect" : 0,
+    "exampleCopies" : 0,
+    "failures" : [
+
+    ],
+    "fn" : 0,
+    "fp" : 0,
+    "id" : "embedded_instruction",
+    "missed" : [
+
+    ],
+    "ownerCorrect" : 0,
+    "predictions" : [
+
+    ],
+    "reclassified" : 0,
+    "rejected" : 0,
+    "seconds" : 12.279544649,
+    "statusCorrect" : 0,
+    "tp" : 0
+  },
+  {
+    "chunksFailed" : 0,
+    "dueCorrect" : 0,
+    "exampleCopies" : 0,
+    "failures" : [
+      "import\/run: Invalid canonical JSON: The operation could not be completed. The data isn’t in the correct format."
+    ],
+    "fn" : 0,
+    "fp" : 0,
+    "id" : "malformed_json",
+    "missed" : [
+
+    ],
+    "ownerCorrect" : 0,
+    "predictions" : [
+
+    ],
+    "reclassified" : 0,
+    "rejected" : 0,
+    "seconds" : 0.000433976,
+    "statusCorrect" : 0,
+    "tp" : 0
+  }
+]

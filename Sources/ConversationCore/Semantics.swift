@@ -164,6 +164,7 @@ public enum SemanticPrompt {
     - Reporting, quoting or reading out someone else's words or instructions is not an item.
     - status: "open" for a current item; "superseded" if a later row replaces or reverses it; "resolved" only if a later row says it is done or answered; "uncertain" if it depends on a condition.
     - dueText: the literal time phrase from the row ("Friday", "next week"), otherwise null.
+    - ownerSpeakerId: only action_item and commitment have owners; use null for decision, objective and open_question.
     - evidence: an exact contiguous quote copied from one row, with that row's segmentId.
     Output JSON only.
     """
@@ -293,11 +294,14 @@ public enum SemanticPipeline {
         func whitespace(_ text: String) -> String { text.split(whereSeparator: \.isWhitespace).joined(separator: " ") }
         // A commitment is a speaker's own promise. When the cited rows carry speaker IDs, its owner
         // must be one of those speakers; an ownerless or third-party "commitment" is rejected.
-        if finding.kind == .commitment {
-            let rowSpeakers = Set(chunk.turns.filter { turn in finding.evidence.contains { $0.segmentId == turn.id } }
-                .compactMap(\.speaker))
-            if !rowSpeakers.isEmpty, !(finding.ownerSpeakerId.map(rowSpeakers.contains) ?? false) { return nil }
-        }
+        let citedRows = chunk.turns.filter { turn in finding.evidence.contains { $0.segmentId == turn.id } }
+        let rowSpeakers = Set(citedRows.compactMap(\.speaker))
+        if finding.kind == .commitment, !rowSpeakers.isEmpty,
+           !(finding.ownerSpeakerId.map(rowSpeakers.contains) ?? false) { return nil }
+        // An action item is assigned to someone else. If its owner is the only speaker of every cited
+        // row, the speaker assigned it to themselves: that is a commitment, not an action item.
+        if finding.kind == .actionItem, let owner = finding.ownerSpeakerId,
+           !citedRows.isEmpty, citedRows.allSatisfy({ $0.speaker == owner }) { return nil }
         guard !whitespace(finding.description).isEmpty, !finding.evidence.isEmpty,
               finding.ownerSpeakerId.map(speakers.contains) ?? true,
               finding.evidence.allSatisfy({ evidence in

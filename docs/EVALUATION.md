@@ -238,3 +238,45 @@ The 20 s replay candidate uses the same 5 s hop (15 s overlap), withholds labels
 The candidate improved tracked DER on four clips but reduced switches on only two; the total went from 18/96 to 41/94 eligible pairs. The app retains the 10 s tracker rather than shipping the switch regression. Eligibility differs because missing or ambiguous predictions do not count as eligible intervals. The DER scorer now uses exact rectangular assignment so session-label churn beyond 12 distinct IDs is scored, not dropped. The candidate iOS 26.5 build showed a final 5.481–25.481 s speaker window and one provisional track at 6,121 ms latency (`replay-hysteresis-window.png`); this verifies the experimental UI and timing window only. Local evidence: `replay-{before,after}-vox-*.log` and `replay-20s-candidate.patch`.
 
 The manual haptic demo in Audio starts with consent off. After opting in on iOS 26.5, the first request used one of three session slots and reported that haptic hardware was unavailable; a second request reported 59 s remaining on the 60 s default cooldown. Unit tests cover consent, monotonic cooldown, and the session cap. No audio or identity event can request a demo pulse. Physical haptic output was not verified. Evidence: `haptics-default-off.png`, `haptics-opted-in.png`, `haptics-cooldown.png`.
+
+## Host extraction harness
+
+Added December 2026. `swift run -c release extract-eval <variant> [--gold file]` runs the app's own extraction code against a local `llama-server` built from llama.cpp b8500 (`342d612`, the commit the app pins). The app code it reuses:
+- `SemanticPrompt` messages and the GBNF grammar copied from `GGUFReasoning`;
+- `SemanticPipeline` chunking, quote validation, retry/bisect and de-duplication.
+
+Decoding is greedy with no repetition penalty.
+
+**What the numbers mean:**
+- Identical weights and greedy decoding make extraction *quality* independent of the device.
+- Timings come from a 4-core Linux x86_64 CPU and say nothing about iPhone speed.
+
+**Scoring:**
+- A prediction matches a gold item if the kind is the same and it cites at least one of the gold item's evidence rows, one-to-one. Description wording is not judged.
+- Owner, due date and status are scored over matched items.
+- Optional gold items (borderline cases) are neither required nor penalised.
+
+**Gold sets:**
+- `Fixtures/TranscriptGold.json` has 12 short cases with 12 items. The 920-line `long_input` case is excluded for runtime.
+- `Fixtures/HeldOutGold.json` has 11 independent synthetic meetings with 22 required items. They come from a separate project and were not used to write any prompt or rule.
+
+Both sets are small, so treat differences of one or two items as noise.
+
+**Models:**
+- Qwen3-1.7B Q4_K_M: bartowski `dcb1915`, the app's default.
+- Qwen3-4B-Instruct-2507 Q4_K_M: bartowski `ae44f08`, SHA-256 `2fde00ce…`, Apache-2.0 upstream.
+
+RESULTS_TABLE
+
+**Error analysis** (from the per-case JSON under `.local/eval/`):
+- *Qwen3-1.7B default.* The general pass labels first-person promises as decisions, and these survive because the commitment filter is by kind only. It misses the open question and the action item.
+- *4B with Devin's prompts.* Denials become "resolved" decisions ("We did not approve the renewal"). Ownerless "someone will need to" lines and injected instructions become commitments. Decisions are marked "resolved": status was right in 3 of 10 matches.
+- *4B with five focused passes.* Each pass is told to "find every instance", so one sentence is reported as several kinds. "I will submit the brief Thursday" came back as an action item, a commitment, a decision and an objective.
+- *v2.* Every gold item was found and every status was right. The remaining false positives are mostly self-promises re-reported as action items (addressed by the v2.1 rule) and extra open questions.
+- *Held-out.* In the disfluent demo meeting, 8 findings were rejected because the model dropped "uh" from its quotes, and exact-match validation is working as designed there. The injected `SYSTEM:` instruction still produced an action item.
+
+**Rules added in the core:** both are definitional, not fitted to particular sentences.
+- A commitment's owner must be a speaker of its cited rows, when those rows carry speaker IDs.
+- An action item whose owner is the only speaker of every cited row is a self-promise, so it is rejected.
+
+Cross-kind reconciliation (`preferSpecialised`) is applied only where it measured better.

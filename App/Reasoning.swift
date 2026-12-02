@@ -326,6 +326,8 @@ actor GGUFReasoning: ConversationReasoningProvider {
         throw ReasoningError.outputLimit
     }
 
+    // `ws` is bounded as in llama.cpp grammars/json.gbnf. The previous unbounded `[ \n\r\t]*` let the
+    // model emit whitespace until the output limit (measured with extract-eval: "{" then 767 tokens).
     private static let schema = #"""
     root ::= "{" ws "\"findings\"" ws ":" ws "[" ws (finding (ws "," ws finding)*)? ws "]" ws "}"
     finding ::= "{" ws "\"kind\"" ws ":" ws kind ws "," ws "\"description\"" ws ":" ws string ws "," ws "\"ownerSpeakerId\"" ws ":" ws nullable ws "," ws "\"dueText\"" ws ":" ws nullable ws "," ws "\"status\"" ws ":" ws status ws "," ws "\"evidence\"" ws ":" ws "[" ws evidence (ws "," ws evidence)* ws "]" ws "}"
@@ -333,6 +335,6 @@ actor GGUFReasoning: ConversationReasoningProvider {
     evidence ::= "{" ws "\"segmentId\"" ws ":" ws string ws "," ws "\"quote\"" ws ":" ws string ws "}"
     nullable ::= string | "null"
     string ::= "\"" ([^"\\\x00-\x1F] | "\\" ["\\/bfnrt])* "\""
-    ws ::= [ \n\r\t]*
+    ws ::= | " " | "\n" [ \t]{0,20}
     """#
 }

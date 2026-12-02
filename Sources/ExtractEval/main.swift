@@ -14,7 +14,7 @@ import Foundation
 import FoundationNetworking
 #endif
 
-// MARK: - Grammar (copied verbatim from App/Reasoning.swift GGUFReasoning.schema)
+// MARK: - Grammar (kept identical to App/Reasoning.swift GGUFReasoning.schema)
 
 let schema = #"""
 root ::= "{" ws "\"findings\"" ws ":" ws "[" ws (finding (ws "," ws finding)*)? ws "]" ws "}"
@@ -23,7 +23,7 @@ status ::= "\"open\"" | "\"resolved\"" | "\"superseded\"" | "\"uncertain\""
 evidence ::= "{" ws "\"segmentId\"" ws ":" ws string ws "," ws "\"quote\"" ws ":" ws string ws "}"
 nullable ::= string | "null"
 string ::= "\"" ([^"\\\x00-\x1F] | "\\" ["\\/bfnrt])* "\""
-ws ::= [ \n\r\t]*
+ws ::= | " " | "\n" [ \t]{0,20}
 """#
 
 func grammar(kinds: [FindingKind]) -> String {
@@ -115,7 +115,10 @@ struct ServerProvider: ConversationReasoningProvider {
         await stats.add(prompt: (timings?["prompt_n"] as? Int) ?? 0, predicted: (timings?["predicted_n"] as? Int) ?? 0,
                         ms: ((timings?["prompt_ms"] as? Double) ?? 0) + ((timings?["predicted_ms"] as? Double) ?? 0))
         if let result = try? JSONDecoder().decode(ChunkFindings.self, from: Data(content.utf8)) { return result }
-        if (json["stopped_limit"] as? Bool) == true { throw ReasoningError.outputLimit }
+        if ProcessInfo.processInfo.environment["EXTRACT_EVAL_DEBUG"] != nil {
+            FileHandle.standardError.write(Data("UNPARSED stop=\(json["stop_type"] ?? "?") limit=\(json["stopped_limit"] ?? "?") content=\(content)\n".utf8))
+        }
+        if (json["stopped_limit"] as? Bool) == true || (json["stop_type"] as? String) == "limit" { throw ReasoningError.outputLimit }
         throw ConversationError.invalid("GGUF ended before producing a complete extraction.")
     }
 }

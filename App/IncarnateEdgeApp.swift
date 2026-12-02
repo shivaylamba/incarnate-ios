@@ -880,7 +880,7 @@ private struct Workbench: View {
         }
     }
 
-    private static func passName(_ kind: FindingKind) -> String {
+    nonisolated private static func passName(_ kind: FindingKind) -> String {
         switch kind {
         case .actionItem: "Action items"
         case .commitment: "Commitments"

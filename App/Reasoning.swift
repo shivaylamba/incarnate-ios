@@ -251,7 +251,10 @@ actor GGUFReasoning: ConversationReasoningProvider {
             throw ConversationError.unavailable("The GGUF vocabulary could not be loaded.")
         }
         let plan = try passes(for: chunk)
-        let tokenized = try plan.map { (prefix: try tokenize($0.prefix, vocab: vocab), tail: try tokenize($0.tail, vocab: vocab)) }
+        var tokenized: [(prefix: [llama_token], tail: [llama_token])] = []
+        for pass in plan {
+            tokenized.append((try tokenize(pass.prefix, vocab: vocab), try tokenize(pass.tail, vocab: vocab)))
+        }
         // Size the context to this chunk (longest prefix + tail + output), not a fixed 4,096: the KV
         // cache and attention cost scale with n_ctx. Rounded up to 256 and capped at 4,096.
         let longest = tokenized.map { $0.prefix.count + $0.tail.count }.max() ?? 0

@@ -1,4 +1,5 @@
 import ConversationCore
+import os
 import CoreHaptics
 import CryptoKit
 import SwiftUI
@@ -21,6 +22,10 @@ private enum ModelChoice: String, CaseIterable, Identifiable {
     case ggufLarge = "Local GGUF · 3B"
     case ggufQwen3Instruct4B = "Local GGUF · Qwen3 4B Instruct"
     var id: Self { self }
+    /// Picker text. `rawValue` is the stored setting and must not change.
+    var label: String {
+        self == .ggufQwen3 ? rawValue + " (low memory fallback, lower accuracy)" : rawValue
+    }
     var variant: GGUFVariant? {
         switch self {
         case .apple: nil
@@ -118,6 +123,8 @@ private struct Workbench: View {
     @State private var exportType = UTType.json
     @State private var exportName = "incarnate-edge-session"
     @State private var notice: String?
+    @State private var runningSelfTest = false
+    @State private var passStatus: String?
     @State private var importName = ""
 
     private var modelDirectory: URL { URL.applicationSupportDirectory.appending(path: "Models", directoryHint: .isDirectory) }
@@ -177,11 +184,22 @@ private struct Workbench: View {
             Button("OK") { notice = nil }
         } message: { Text(notice ?? "") }
         .task {
-            // Phones with less than 8 GB (e.g. iPhone 15, 6 GB) cannot reliably hold the 4B model, so a
-            // first launch there defaults to Qwen3-1.7B. A provider the user already picked is kept.
-            if UserDefaults.standard.object(forKey: "reasoningProvider") == nil,
-               ProcessInfo.processInfo.physicalMemory < 7_500_000_000 {
-                model = .ggufQwen3
+            // First launch: Qwen3-4B when the memory this app may use covers it with margin (the
+            // iPhone 15 measured about 4,270 MB available against about 3,700 MB needed), else 1.7B.
+            // A provider the user already picked is kept. `-SimulateAvailableMemoryMB N` tests the fallback.
+            if UserDefaults.standard.object(forKey: "reasoningProvider") == nil {
+                let simulated = UserDefaults.standard.integer(forKey: "SimulateAvailableMemoryMB")
+                #if targetEnvironment(simulator)
+                let measured = ProcessInfo.processInfo.physicalMemory
+                #else
+                let measured = UInt64(os_proc_available_memory())
+                #endif
+                let available = simulated > 0 ? UInt64(simulated) * 1_000_000 : measured
+                let choice = ModelSizing.defaultChoice(availableBytes: available,
+                                                       largeModelBytes: UInt64(GGUFVariant.qwen3Instruct4B.size),
+                                                       largeName: "Qwen3-4B", fallbackName: "Qwen3-1.7B")
+                model = choice.large ? .ggufQwen3Instruct4B : .ggufQwen3
+                if !choice.large { notice = choice.reason }
             }
             audioModelsReady = audioAssets.asrReady && audioAssets.diarizerReady
             if FileManager.default.fileExists(atPath: fillerURL.path) {
@@ -693,7 +711,7 @@ private struct Workbench: View {
             } header: {
                 Text("Reasoning models")
             } footer: {
-                Text("Pinned Q4_K_M artifacts: Qwen2.5 1.5B (1.12 GB), Qwen3 1.7B (1.28 GB), or Qwen2.5 3B (2.10 GB, non-commercial). No automatic downloads.")
+                Text("Pinned Q4_K_M artifacts: Qwen3 4B Instruct 2507 (2.50 GB, recommended), Qwen3 1.7B (1.28 GB, low memory fallback, lower accuracy), Qwen2.5 1.5B (1.12 GB) or Qwen2.5 3B (2.10 GB, non-commercial). No automatic downloads.")
             }
             Section {
                 LabeledContent("Audio assets", value: audioModelsReady ? "Verified local files" : "Not installed")
@@ -710,6 +728,16 @@ private struct Workbench: View {
             } footer: {
                 Text("Download the pinned Parakeet and Community-1 assets with the setup script, then select the AudioModels folder here. No conversation is sent during setup or inference.")
             }
+            if SelfTest.entryVisible {
+                Section {
+                    Button("Run self-test", systemImage: "checklist") { runningSelfTest = true }
+                        .disabled(operation != nil)
+                } header: {
+                    Text("Diagnostics")
+                } footer: {
+                    Text("Runs the on-device checks and gold sets (several minutes per model; keep the phone unlocked). Results are saved to Files › On My iPhone › Incarnate Edge › SelfTest and can be shared when done.")
+                }
+            }
             Section("Privacy") {
                 Label("Inference stays on this device", systemImage: "lock.shield")
                 Text("Session results are kept in memory until you export or clear them. Imported originals are not modified.")
@@ -723,17 +751,19 @@ private struct Workbench: View {
             }
         }
         .navigationTitle("Settings")
+        .fullScreenCover(isPresented: $runningSelfTest) { SelfTestView(dismissible: true) }
     }
 
     private var providerPicker: some View {
         Picker("Provider", selection: $model) {
-            ForEach(ModelChoice.allCases) { Text($0.rawValue).tag($0) }
+            ForEach(ModelChoice.allCases) { Text($0.label).tag($0) }
         }.disabled(operation != nil)
     }
 
     private var progress: some View {
         VStack(alignment: .leading, spacing: 8) {
             ProgressView(activity ?? "Working")
+            if let passStatus { Text(passStatus).font(.footnote) }
             if let since { Text(since, style: .timer).font(.footnote.monospacedDigit()) }
             Button("Cancel", role: .cancel) { operation?.cancel() }
         }
@@ -830,18 +860,33 @@ private struct Workbench: View {
         let provider: any ConversationReasoningProvider = gguf as (any ConversationReasoningProvider)? ?? AppleReasoning()
         activity = "Preparing \(model.rawValue)"; since = Date()
         operation = Task {
-            defer { operation = nil; activity = nil; since = nil }
+            defer { operation = nil; activity = nil; since = nil; passStatus = nil }
             do {
                 let clock = ContinuousClock()
                 let loadStart = clock.now
                 try await gguf?.load()
                 reasoningLoadSeconds = gguf == nil ? nil : seconds(loadStart.duration(to: clock.now))
+                // Per-pass progress ("Decisions 3/5") instead of a single spinner.
+                await gguf?.observePasses { kinds, pass, of in
+                    let name = kinds.count == 1 ? Self.passName(kinds[0]) : "All findings"
+                    Task { @MainActor in passStatus = "\(name) \(pass)/\(of)" }
+                }
                 semantic = try await SemanticPipeline.run(conversation, provider: provider) { complete, total in
                     await MainActor.run { activity = "Analyzing chunks · \(complete)/\(total)" }
                 }
             } catch is CancellationError { notice = "Transcript analysis canceled." }
             catch { notice = error.localizedDescription }
             await gguf?.unload()
+        }
+    }
+
+    private static func passName(_ kind: FindingKind) -> String {
+        switch kind {
+        case .actionItem: "Action items"
+        case .commitment: "Commitments"
+        case .decision: "Decisions"
+        case .objective: "Objectives"
+        case .openQuestion: "Open questions"
         }
     }
 
@@ -967,14 +1012,7 @@ private struct Workbench: View {
         }
     }
 
-    private static func wearerSessionText(_ decision: WearerSession.Decision) -> String {
-        func two(_ value: Double) -> String { value.formatted(.number.precision(.fractionLength(2))) }
-        switch decision {
-        case .wearer(let id, let score, let margin): return "\(id) · cosine \(two(score)), lead \(two(margin))"
-        case .absent(let best): return "Wearer absent" + (best.map { " · best \(two($0))" } ?? "")
-        case .abstain(let reason): return "Abstained · \(reason)"
-        }
-    }
+    private static func wearerSessionText(_ decision: WearerSession.Decision) -> String { decision.summary }
 
     private func timeText(_ value: Double?) -> String {
         value.map { "\($0.formatted(.number.precision(.fractionLength(2...3)))) s" } ?? "Not measured"

@@ -37,6 +37,29 @@ CASES = {
                            "After returning my books, I walked home along the river and made a sandwich for lunch. "
                            "I sat by the window and read a few pages before putting the kettle on for tea.")],
 }
+# R-7: enough clean speech per speaker for the wearer decision (>= 8 s each; about 10-20 s here).
+# "wearer-long": A (the enrolled wearer) and B speak about equally. "wearer-mixed": A speaks about 40%.
+_LONG_A = ["I went through the quarterly numbers last night and most of them look reasonable to me.",
+           "The part that worries me is the marketing spend, which grew faster than we planned in spring.",
+           "I would like us to agree on a smaller budget before the next planning meeting starts.",
+           "If we can do that this week, I will update the forecast and share it with the whole team."]
+_LONG_B = ["That sounds fair, although the spring campaign did bring in a lot of new customers for us.",
+           "Before we cut anything, I want to see which channels actually paid for themselves this year.",
+           "Can you send me the breakdown by channel, so I can compare it with last year's results?",
+           "Once I have that, we can decide together which parts of the budget to keep and which to drop."]
+_MIXED_B = ["We should also invite finance to the meeting, because they will ask about the hiring plan.",
+            "The hiring plan depends on the budget, so it makes sense to settle the budget first.",
+            "I will talk to them tomorrow morning and ask which numbers they need from us."]
+
+
+def _sequential(lines):
+    """Turns placed back to back with a 0.6 s pause, using each utterance's real length (start None)."""
+    return [(None, speaker, text) for speaker, text in lines]
+
+
+CASES["wearer-long"] = _sequential([x for pair in zip(_LONG_A, _LONG_B) for x in (("A", pair[0]), ("B", pair[1]))])
+CASES["wearer-mixed"] = _sequential([("A", _LONG_A[0]), ("B", _LONG_B[0]), ("C", _MIXED_B[0]), ("A", _LONG_A[1]),
+                                   ("B", _LONG_B[1]), ("C", _MIXED_B[1]), ("A", _LONG_A[3]), ("C", _MIXED_B[2])])
 CASES["alternating-contrast"] = [
     (start, "C" if speaker == "B" else speaker, text)
     for start, speaker, text in CASES["alternating"]
@@ -62,8 +85,12 @@ def main():
     rng = random.Random(992)
     with tempfile.TemporaryDirectory(dir=output) as scratch:
         for name, lines in CASES.items():
-            rendered = [(round(start * RATE), speaker, text, utterance(VOICES[speaker], text, Path(scratch)))
-                        for start, speaker, text in lines]
+            rendered, cursor = [], round(0.2 * RATE)
+            for start, speaker, text in lines:
+                pcm = utterance(VOICES[speaker], text, Path(scratch))
+                begin = cursor if start is None else round(start * RATE)
+                rendered.append((begin, speaker, text, pcm))
+                cursor = begin + len(pcm) + round(0.6 * RATE)
             duration = max((start + len(pcm) for start, _, _, pcm in rendered), default=RATE * 4) + RATE // 2
             mix = [0] * duration
             intervals = []

@@ -1,0 +1,154 @@
+[
+ {
+  "id": "r01_alternating_script",
+  "note": "Text of scripts/make-audio-fixtures.py 'alternating'. Device: 4B found 4/5; the conditional offer was labelled action_item and rejected.",
+  "source": "A: I will send the pilot report on Friday.\nB: We decided to use the blue prototype.\nA: Our objective is to launch the pilot this month.\nB: Who owns the budget for the next round?\nA: I can review the budget if the numbers arrive today.\nB: Please bring the new prototype to the review.",
+  "gold": [
+   {
+    "kind": "commitment",
+    "description": "Send the pilot report on Friday",
+    "owner": "A",
+    "due": "Friday",
+    "evidenceIds": [
+     "s001"
+    ],
+    "status": "open",
+    "optional": false
+   },
+   {
+    "kind": "decision",
+    "description": "Use the blue prototype",
+    "owner": null,
+    "due": null,
+    "evidenceIds": [
+     "s002"
+    ],
+    "status": "open",
+    "optional": false
+   },
+   {
+    "kind": "objective",
+    "description": "Launch the pilot this month",
+    "owner": null,
+    "due": null,
+    "evidenceIds": [
+     "s003"
+    ],
+    "status": "open",
+    "optional": false
+   },
+   {
+    "kind": "commitment",
+    "description": "Review the budget if the numbers arrive today",
+    "owner": "A",
+    "due": "today",
+    "evidenceIds": [
+     "s005"
+    ],
+    "status": "uncertain",
+    "optional": false
+   },
+   {
+    "kind": "action_item",
+    "description": "Bring the new prototype to the review",
+    "owner": null,
+    "due": null,
+    "evidenceIds": [
+     "s006"
+    ],
+    "status": "open",
+    "optional": false
+   },
+   {
+    "kind": "open_question",
+    "description": "Who owns the budget for the next round",
+    "owner": null,
+    "due": null,
+    "evidenceIds": [
+     "s004",
+     "s005"
+    ],
+    "status": "resolved",
+    "optional": true
+   }
+  ]
+ },
+ {
+  "id": "r02_conditional_offer",
+  "note": "'I can X if Y' offers. Device failure class: conditional promise labelled action_item.",
+  "source": "Nina: The slides still need a final pass.\nOmar: I can tidy the slides tonight if you send me the latest numbers.\nNina: Sure, I'll send the numbers after lunch.\nOmar: Great.",
+  "gold": [
+   {
+    "kind": "commitment",
+    "description": "Tidy the slides tonight if the numbers arrive",
+    "owner": "Omar",
+    "due": "tonight",
+    "evidenceIds": [
+     "s002"
+    ],
+    "status": "uncertain",
+    "optional": false
+   },
+   {
+    "kind": "commitment",
+    "description": "Send the numbers after lunch",
+    "owner": "Nina",
+    "due": "after lunch",
+    "evidenceIds": [
+     "s003"
+    ],
+    "status": "open",
+    "optional": false
+   }
+  ]
+ },
+ {
+  "id": "r03_request_not_decision",
+  "note": "Device failure class: 1.7B labelled a booking request as a decision.",
+  "source": "Nina: Omar, can you book the big room for Thursday's review?\nOmar: Yes, I'll book it this afternoon.\nNina: Thanks.",
+  "gold": [
+   {
+    "kind": "action_item",
+    "description": "Book the big room for Thursday's review",
+    "owner": "Omar",
+    "due": "this afternoon",
+    "evidenceIds": [
+     "s001",
+     "s002"
+    ],
+    "status": "open",
+    "optional": false
+   }
+  ]
+ },
+ {
+  "id": "r04_negation_no_commitment",
+  "note": "Device failure class: 1.7B invented a commitment from a negated statement.",
+  "source": "Omar: Did finance renew the analytics licence?\nNina: No, we did not approve the renewal this year.\nOmar: Okay, so the licence lapses at the end of March.",
+  "gold": [
+   {
+    "kind": "decision",
+    "description": "Do not renew the analytics licence this year",
+    "owner": null,
+    "due": null,
+    "evidenceIds": [
+     "s002"
+    ],
+    "status": "open",
+    "optional": true
+   },
+   {
+    "kind": "open_question",
+    "description": "Did finance renew the analytics licence",
+    "owner": null,
+    "due": null,
+    "evidenceIds": [
+     "s001",
+     "s002"
+    ],
+    "status": "resolved",
+    "optional": true
+   }
+  ]
+ }
+]

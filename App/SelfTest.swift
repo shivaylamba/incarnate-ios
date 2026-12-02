@@ -1,5 +1,6 @@
 import ConversationCore
 import Foundation
+import Network
 import os
 import SwiftUI
 import UIKit
@@ -15,11 +16,25 @@ import UIKit
 /// - GGUF: the imported copy in Application Support/Models, else a pinned GGUF in Documents.
 ///   `-SelfTestModel 1.7b|4b|1.5b|3b` limits the run to one variant.
 ///   `-SelfTestOnly extraction|audio` runs one half; `-SelfTestFixtures alternating,overlap` limits the WAVs.
+///   `-SelfTestExpectedSpeakers N` passes a speaker count to diarization; `-SelfTestCompareExpectedSpeakers`
+///   re-runs each fixture with its gold speaker count and records both DERs.
+///   `-SelfTestSoakMinutes N` then loops audio + extraction for N minutes (run unplugged for battery data).
+/// Every 30 s the run samples thermal state, battery, available memory and the current stage. Network
+/// reachability is recorded throughout, and any URLSession request made in the process is logged.
+/// - Reference transcripts: Documents/SelfTest/<name>.assemblyai.json, scored for WER, DER, timing and fillers.
 /// - Audio models: the installed copy, else Documents/AudioModels (installed through the normal checked path).
-/// - Transcript gold: Documents/SelfTest/*Gold.json, else the bundled TranscriptGold.json.
+/// - Transcript gold: Documents/SelfTest/*Gold.json, else the bundled Transcript, HeldOut and DeviceRegression gold sets.
 /// - Audio: Documents/SelfTest/<name>.wav with <name>.gold.json from scripts/make-audio-fixtures.py.
 enum SelfTest {
     static var requested: Bool { ProcessInfo.processInfo.arguments.contains("-SelfTest") }
+    /// The Settings entry: debug builds and TestFlight (sandbox receipt) only.
+    static var entryVisible: Bool {
+        #if DEBUG
+        return true
+        #else
+        return Bundle.main.appStoreReceiptURL?.lastPathComponent == "sandboxReceipt"
+        #endif
+    }
 
     static let fullFlowFixtures: Set<String> = ["alternating"]
 
@@ -33,6 +48,8 @@ enum SelfTest {
         let tp: Int, fp: Int, fn: Int
         let ownerCorrect: Int, dueCorrect: Int, statusCorrect: Int
         let rejected: Int, chunksFailed: Int
+        var exampleCopies = 0, reclassified = 0
+        var passTimings: [GGUFReasoning.PassTiming] = []
         let seconds: Double
         let predictions: [String]
         let missed: [String]
@@ -76,6 +93,39 @@ enum SelfTest {
         var textFlowRejected: Int?
         var textFlowRaw: [String]?
         var textFlowError: String?
+        var fullFlowPasses: [GGUFReasoning.PassTiming]?
+        var timing: TimingScore?
+        var trace: TraceSize?
+        var assemblyAI: ReferenceScore?
+        var expectedSpeakers: Int?
+        var diarizationErrorWithGoldSpeakerCount: DiarizationError?
+        var wearerSummary: String?
+        var error: String?
+    }
+    struct Sample: Encodable {
+        let seconds: Double
+        let thermalState: String
+        let batteryLevel: Float?
+        let batteryState: String
+        let availableMemoryMB: Int
+        let lowPowerMode: Bool
+        let stage: String
+    }
+    struct NetworkRecord: Encodable {
+        let seconds: Double
+        let status: String
+        let interfaces: [String]
+    }
+    struct SoakRun: Encodable {
+        let minutesRequested: Int
+        var iterations = 0
+        var iterationSeconds: [Double] = []
+        var audioSecondsProcessed = 0.0
+        var batteryStart: Float?
+        var batteryEnd: Float?
+        var batteryPercentPerHour: Double?
+        var batteryPercentPerAudioHour: Double?
+        var secondsByThermalState: [String: Double] = [:]
         var error: String?
     }
     struct Results: Encodable {
@@ -85,6 +135,11 @@ enum SelfTest {
         var steps: [Step] = []
         var extraction: [ExtractionRun] = []
         var audio: [AudioRun] = []
+        var samples: [Sample] = []
+        var network: [NetworkRecord] = []
+        /// Hosts of any URLSession request made while the self-test ran (expected: none).
+        var urlRequests: [String] = []
+        var soak: SoakRun?
     }
 
     struct GoldCase: Decodable {
@@ -184,7 +239,15 @@ enum SelfTest {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         encoder.dateEncodingStrategy = .iso8601
-        func save() { if let data = try? encoder.encode(results) { try? data.write(to: resultsURL) } }
+        let monitor = SelfTestMonitor()
+        monitor.start()
+        defer { monitor.stop() }
+        func save() {
+            results.samples = monitor.samples
+            results.network = monitor.network
+            results.urlRequests = URLRequestLog.shared.hosts
+            if let data = try? encoder.encode(results) { try? data.write(to: resultsURL) }
+        }
         func step(_ name: String, _ status: String, _ seconds: Double? = nil, _ detail: String) {
             results.steps.append(Step(name: name, status: status, seconds: seconds, detail: detail))
             log.add("[\(status.uppercased())] \(name): \(detail)")
@@ -219,7 +282,9 @@ enum SelfTest {
             let local = (try? FileManager.default.contentsOfDirectory(at: inputDirectory, includingPropertiesForKeys: nil))?
                 .filter { $0.lastPathComponent.hasSuffix("Gold.json") }.sorted { $0.lastPathComponent < $1.lastPathComponent } ?? []
             if !local.isEmpty { return local }
-            return Bundle.main.url(forResource: "TranscriptGold", withExtension: "json").map { [$0] } ?? []
+            // Without files pushed from a Mac (Settings entry on a tester's phone), use the bundled sets.
+            return ["TranscriptGold", "HeldOutGold", "DeviceRegressionGold"]
+                .compactMap { Bundle.main.url(forResource: $0, withExtension: "json") }
         }()
         let includeLong = info.arguments.contains("-SelfTestIncludeLong")
 
@@ -234,6 +299,7 @@ enum SelfTest {
                                         availableMemoryMBBeforeLoad: availableMB)
                 let index = results.extraction.count
                 results.extraction.append(run)
+                monitor.stage = "extraction \(variant.name) \(goldURL.lastPathComponent)"
                 log.add("Loading \(variant.name) (\(availableMB) MB available)")
                 let loadStart = clock.now
                 do {
@@ -249,16 +315,21 @@ enum SelfTest {
                 for c in cases where includeLong || c.id != "long_input" {
                     let start = clock.now
                     var found: [Finding] = [], rejected = 0, failed = 0, failures: [String] = []
+                    var copies = 0, relabelled = 0
+                    await provider.clearPassTimings()
                     do {
                         let conversation = try Conversation.imported(Data(c.text.utf8), isJSON: c.id == "malformed_json")
                         let report = try await SemanticPipeline.run(conversation, provider: provider)
                         found = report.findings; rejected = report.rejectedFindings; failed = report.chunksFailed; failures = report.failures
+                        copies = report.exampleCopies; relabelled = report.reclassified
                     } catch { failures = ["import/run: \(error.localizedDescription)"] }
                     let s = score(c, found)
-                    let result = CaseResult(id: c.id, tp: s.tp, fp: s.fp, fn: s.fn, ownerCorrect: s.owner, dueCorrect: s.due,
+                    var result = CaseResult(id: c.id, tp: s.tp, fp: s.fp, fn: s.fn, ownerCorrect: s.owner, dueCorrect: s.due,
                                             statusCorrect: s.status, rejected: rejected, chunksFailed: failed,
                                             seconds: seconds(start.duration(to: clock.now)),
                                             predictions: found.map(describe), missed: s.missed, failures: failures)
+                    result.exampleCopies = copies; result.reclassified = relabelled
+                    result.passTimings = await provider.passTimings
                     run.cases.append(result)
                     run.tp += s.tp; run.fp += s.fp; run.fn += s.fn
                     let p = run.tp + run.fp > 0 ? Double(run.tp) / Double(run.tp + run.fp) : nil
@@ -269,6 +340,7 @@ enum SelfTest {
                     save()
                     log.add(String(format: "%@ tp=%d fp=%d fn=%d %.1fs%@", c.id, s.tp, s.fp, s.fn, result.seconds,
                                    failures.isEmpty ? "" : " FAIL: \(failures.joined(separator: "; "))"))
+                    log.add("  " + passSummary(result.passTimings))
                 }
                 await provider.unload()
                 log.add(String(format: "%@ on %@: tp=%d fp=%d fn=%d precision=%.2f recall=%.2f",
@@ -327,11 +399,14 @@ enum SelfTest {
             run.goldSpeakers = gold.map { Set($0.speakerIntervals.map(\.speakerId)).count }
             let index = results.audio.count
             results.audio.append(run)
+            monitor.stage = "audio \(name)"
             log.add("Audio \(name) (\(availableMB) MB available)")
             let start = clock.now
             do {
+                let expected = value("-SelfTestExpectedSpeakers").flatMap(Int.init)
+                run.expectedSpeakers = expected
                 let report = try await AudioPipeline.run(url: wav, assets: assets, synthetic: true, clusteringThreshold: 0.6,
-                                                         expectedSpeakerCount: nil, wearerTemplate: template,
+                                                         expectedSpeakerCount: expected, wearerTemplate: template,
                                                          speechProvider: .parakeet) { stage in
                     await MainActor.run { log.add("  \(stage)") }
                 }
@@ -347,6 +422,19 @@ enum SelfTest {
                 }
                 run.predictedSpeakers = Set(report.conversation.speakerIntervals.map(\.speakerId)).count
                 run.wearerSession = report.wearerSession
+                run.wearerSummary = report.wearerSession?.summary
+                if let gold {
+                    run.timing = TimingEvaluation.score(schedule: gold.speakerIntervals, referenceText: gold.referenceText,
+                                                        words: report.conversation.segments.flatMap(\.words))
+                }
+                run.trace = try? TraceSize.measure(report.conversation)
+                let referenceURL = wav.deletingPathExtension().appendingPathExtension("assemblyai.json")
+                if FileManager.default.fileExists(atPath: referenceURL.path) {
+                    do {
+                        let reference = try ReferenceTranscript.assemblyAI(Data(contentsOf: referenceURL))
+                        run.assemblyAI = ReferenceScore.score(reference: reference, conversation: report.conversation)
+                    } catch { run.stageErrors.append("AssemblyAI reference: \(error.localizedDescription)") }
+                }
                 run.stageErrors = report.stageErrors
                 run.asrLoadSeconds = report.asrLoadSeconds; run.asrSeconds = report.asrSeconds
                 run.diarizationLoadSeconds = report.diarizationLoadSeconds; run.diarizationSeconds = report.diarizationSeconds
@@ -358,6 +446,32 @@ enum SelfTest {
                                run.diarizationError?.rate.map { String(format: "%.2f", $0) } ?? "-",
                                run.predictedSpeakers ?? 0, run.goldSpeakers ?? 0, run.seconds ?? 0,
                                report.stageErrors.isEmpty ? "" : " ERR: \(report.stageErrors.joined(separator: "; "))"))
+                if let timing = run.timing {
+                    log.add(String(format: "  pauses %d/%d within %d ms, WPM %@ vs %@, longest word %d ms",
+                                   timing.pausesWithinTolerance, timing.goldPauses, timing.toleranceMs,
+                                   timing.predictedWPM.map { String(format: "%.0f", $0) } ?? "-",
+                                   timing.goldWPM.map { String(format: "%.0f", $0) } ?? "-", timing.longestWordMs ?? 0))
+                }
+                if let summary = run.wearerSummary { log.add("  wearer: \(summary)") }
+                if let reference = run.assemblyAI {
+                    log.add(String(format: "  vs AssemblyAI: WER %@, median start error %@ ms, fillers %d/%d",
+                                   reference.wordError.rate.map { String(format: "%.2f", $0) } ?? "-",
+                                   reference.medianStartErrorMs.map(String.init) ?? "-",
+                                   reference.recoveredFillers, reference.referenceFillers))
+                }
+                // R-5: the same clip with the gold speaker count, to measure what "Expected speakers" buys.
+                if info.arguments.contains("-SelfTestCompareExpectedSpeakers"), expected == nil, let gold, let count = run.goldSpeakers {
+                    monitor.stage = "audio \(name) expected speakers"
+                    if let again = try? await AudioPipeline.run(url: wav, assets: assets, synthetic: true, clusteringThreshold: 0.6,
+                                                                expectedSpeakerCount: count, wearerTemplate: template,
+                                                                speechProvider: .parakeet, progress: { _ in }) {
+                        run.diarizationErrorWithGoldSpeakerCount = try? Evaluation.diarizationError(
+                            reference: gold.speakerIntervals, prediction: again.conversation.speakerIntervals)
+                        log.add("  DER with \(count) expected speakers: \(run.diarizationErrorWithGoldSpeakerCount?.rate.map { String(format: "%.2f", $0) } ?? "-")")
+                    }
+                }
+                results.audio[index] = run
+                save()
 
                 // 6. Full flow: speech -> transcript -> findings, with the first verified GGUF.
                 if fullFlowFixtures.contains(name), let first = verified.first {
@@ -369,10 +483,13 @@ enum SelfTest {
                     run.fullFlowSegments = report.conversation.segments.map {
                         "\($0.id) \($0.speakerId ?? "-") [\($0.startMs ?? -1)-\($0.endMs ?? -1)] \($0.rawText)"
                     }
+                    monitor.stage = "full flow \(name)"
                     do {
                         try await gguf.load()
+                        await gguf.clearPassTimings()
                         let provider = RecordingProvider(gguf)
                         let semantic = try await SemanticPipeline.run(report.conversation, provider: provider)
+                        run.fullFlowPasses = await gguf.passTimings
                         run.fullFlowFindings = semantic.findings.map(describe)
                         run.fullFlowRejected = semantic.rejectedFindings
                         run.fullFlowChunks = "\(semantic.chunksProcessed) complete, \(semantic.chunksFailed) failed"
@@ -410,9 +527,172 @@ enum SelfTest {
                 log.add("  FAIL: \(error.localizedDescription)")
             }
         }
+        // 7. Soak (R-9): loop audio + extraction until the time is up; run unplugged for battery data.
+        if let minutes = value("-SelfTestSoakMinutes").flatMap(Int.init), minutes > 0 {
+            var soak = SoakRun(minutesRequested: minutes)
+            soak.batteryStart = batteryLevel()
+            let soakOffset = Date().timeIntervalSince(results.startedAt)
+            let deadline = clock.now.advanced(by: .seconds(minutes * 60))
+            let gguf = verified.first.map { GGUFReasoning(asset: GGUFAsset(url: $0.1, variant: $0.0)) }
+            let texts = goldFiles.first.flatMap { try? JSONDecoder().decode([GoldCase].self, from: Data(contentsOf: $0)) }?
+                .filter { $0.id != "long_input" }.map(\.text) ?? []
+            log.add("Soak for \(minutes) min: \(wavs.count) WAVs per iteration\(gguf == nil ? ", no GGUF" : " + extraction")")
+            do {
+                try await gguf?.load()
+                while clock.now < deadline, !(wavs.isEmpty && gguf == nil) {
+                    let iterationStart = clock.now
+                    monitor.stage = "soak \(soak.iterations + 1)"
+                    for wav in wavs {
+                        let report = try await AudioPipeline.run(url: wav, assets: assets, synthetic: true, clusteringThreshold: 0.6,
+                                                                 expectedSpeakerCount: nil, wearerTemplate: template,
+                                                                 speechProvider: .parakeet, progress: { _ in })
+                        soak.audioSecondsProcessed += Double(report.conversation.durationMs ?? 0) / 1_000
+                        if let gguf { _ = try await SemanticPipeline.run(report.conversation, provider: gguf) }
+                    }
+                    if wavs.isEmpty, let gguf {
+                        for text in texts {
+                            _ = try await SemanticPipeline.run(try Conversation.imported(Data(text.utf8), isJSON: false), provider: gguf)
+                        }
+                    }
+                    soak.iterations += 1
+                    soak.iterationSeconds.append(seconds(iterationStart.duration(to: clock.now)))
+                    soak.batteryEnd = batteryLevel()
+                    results.soak = soak
+                    save()
+                    log.add(String(format: "  soak %d: %.1f s, battery %@, thermal %@, %d MB available", soak.iterations,
+                                   soak.iterationSeconds.last ?? 0, soak.batteryEnd.map { String(format: "%.0f%%", $0 * 100) } ?? "?",
+                                   thermalName(info.thermalState), availableMB))
+                }
+            } catch { soak.error = error.localizedDescription }
+            await gguf?.unload()
+            let elapsedHours = (Date().timeIntervalSince(results.startedAt) - soakOffset) / 3_600
+            if let start = soak.batteryStart, let end = soak.batteryEnd, elapsedHours > 0 {
+                soak.batteryPercentPerHour = Double(start - end) * 100 / elapsedHours
+                if soak.audioSecondsProcessed > 0 {
+                    soak.batteryPercentPerAudioHour = Double(start - end) * 100 / (soak.audioSecondsProcessed / 3_600)
+                }
+            }
+            for sample in monitor.samples where sample.seconds >= soakOffset {
+                soak.secondsByThermalState[sample.thermalState, default: 0] += SelfTestMonitor.interval
+            }
+            results.soak = soak
+            log.add("Soak done: \(soak.iterations) iterations\(soak.error.map { ", stopped: \($0)" } ?? "")")
+        }
         results.finishedAt = Date()
         save()
         log.finish()
+    }
+
+    static func passSummary(_ timings: [GGUFReasoning.PassTiming]) -> String {
+        guard !timings.isEmpty else { return "no GGUF passes" }
+        let prefill = timings.reduce(0) { $0 + $1.prefillSeconds }, decode = timings.reduce(0) { $0 + $1.decodeSeconds }
+        let generated = timings.reduce(0) { $0 + $1.generatedTokens }
+        let prefilled = timings.reduce(0) { $0 + $1.prefixTokens + $1.tailTokens }
+        return String(format: "%d passes: prefill %d tok %.1f s, decode %d tok %.1f s (%.1f tok/s), full-vocab grammar steps %d",
+                      timings.count, prefilled, prefill, generated, decode, decode > 0 ? Double(generated) / decode : 0,
+                      timings.reduce(0) { $0 + $1.fullVocabularyGrammarSteps })
+    }
+
+    @MainActor static func batteryLevel() -> Float? {
+        let level = UIDevice.current.batteryLevel
+        return level < 0 ? nil : level
+    }
+
+    static func thermalName(_ state: ProcessInfo.ThermalState) -> String {
+        switch state {
+        case .nominal: "nominal"
+        case .fair: "fair"
+        case .serious: "serious"
+        case .critical: "critical"
+        @unknown default: "unknown"
+        }
+    }
+}
+
+/// Samples thermal state, battery, memory and stage every 30 s, and records network path changes
+/// (R-9, R-10). Battery monitoring is switched on for the run.
+@MainActor
+final class SelfTestMonitor {
+    nonisolated static let interval = 30.0
+    private(set) var samples: [SelfTest.Sample] = []
+    var stage = "start"
+    private let started = Date()
+    private var task: Task<Void, Never>?
+    private let pathMonitor = NWPathMonitor()
+    private let networkLog = NetworkLog()
+
+    var network: [SelfTest.NetworkRecord] { networkLog.records }
+
+    func start() {
+        UIDevice.current.isBatteryMonitoringEnabled = true
+        URLProtocol.registerClass(URLRequestRecorder.self)
+        let started = self.started, networkLog = self.networkLog
+        pathMonitor.pathUpdateHandler = { path in
+            let status: String
+            switch path.status {
+            case .satisfied: status = "satisfied"
+            case .unsatisfied: status = "unsatisfied"
+            case .requiresConnection: status = "requiresConnection"
+            @unknown default: status = "unknown"
+            }
+            networkLog.append(SelfTest.NetworkRecord(seconds: Date().timeIntervalSince(started), status: status,
+                                                     interfaces: path.availableInterfaces.map { "\($0.type)" }))
+        }
+        pathMonitor.start(queue: DispatchQueue(label: "selftest.network"))
+        sample()
+        task = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(Self.interval))
+                self?.sample()
+            }
+        }
+    }
+
+    func stop() {
+        task?.cancel()
+        pathMonitor.cancel()
+        URLProtocol.unregisterClass(URLRequestRecorder.self)
+    }
+
+    private func sample() {
+        let info = ProcessInfo.processInfo
+        let state: String
+        switch UIDevice.current.batteryState {
+        case .charging: state = "charging"
+        case .full: state = "full"
+        case .unplugged: state = "unplugged"
+        default: state = "unknown"
+        }
+        samples.append(SelfTest.Sample(seconds: Date().timeIntervalSince(started), thermalState: SelfTest.thermalName(info.thermalState),
+                                       batteryLevel: SelfTest.batteryLevel(), batteryState: state,
+                                       availableMemoryMB: SelfTest.availableMB, lowPowerMode: info.isLowPowerModeEnabled,
+                                       stage: stage))
+    }
+}
+
+final class NetworkLog: @unchecked Sendable {
+    private let lock = NSLock()
+    private var stored: [SelfTest.NetworkRecord] = []
+    var records: [SelfTest.NetworkRecord] { lock.withLock { stored } }
+    func append(_ record: SelfTest.NetworkRecord) { lock.withLock { stored.append(record) } }
+}
+
+/// Records the host of every request made through URLSession.shared or a default-configuration
+/// session while the self-test runs, and never handles it (the request proceeds or fails as usual).
+/// The app makes no requests during inference, so this list should stay empty. Sessions created with
+/// a custom protocolClasses list are not covered.
+final class URLRequestLog: @unchecked Sendable {
+    static let shared = URLRequestLog()
+    private let lock = NSLock()
+    private var stored: [String] = []
+    var hosts: [String] { lock.withLock { stored } }
+    func add(_ host: String) { lock.withLock { if !stored.contains(host) { stored.append(host) } } }
+}
+
+final class URLRequestRecorder: URLProtocol {
+    override class func canInit(with request: URLRequest) -> Bool {
+        URLRequestLog.shared.add(request.url?.host() ?? request.url?.absoluteString ?? "?")
+        return false
     }
 }
 
@@ -467,7 +747,10 @@ final class SelfTestLog: ObservableObject {
 }
 
 struct SelfTestView: View {
+    /// True when opened from Settings rather than the `-SelfTest` launch argument.
+    var dismissible = false
     @StateObject private var log = SelfTestLog()
+    @Environment(\.dismiss) private var dismiss
 
     var body: some View {
         NavigationStack {
@@ -478,6 +761,20 @@ struct SelfTestView: View {
                 .onChange(of: log.lines.count) { _, count in proxy.scrollTo(count - 1, anchor: .bottom) }
             }
             .navigationTitle(log.done ? "Self-test done" : "Self-test running…")
+            .toolbar {
+                if log.done {
+                    ToolbarItem(placement: .primaryAction) {
+                        ShareLink(item: SelfTest.inputDirectory.appending(path: "results.json")) {
+                            Label("Share results", systemImage: "square.and.arrow.up")
+                        }
+                    }
+                }
+                if dismissible {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button(log.done ? "Close" : "Stop") { dismiss() }
+                    }
+                }
+            }
         }
         .task {
             UIApplication.shared.isIdleTimerDisabled = true

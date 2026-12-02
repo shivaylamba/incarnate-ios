@@ -20,6 +20,8 @@
 		7C1A2B3D4E5F60718293A4B5 /* Metal.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 7C1A2B3D4E5F60718293A4B6 /* Metal.framework */; };
 		7C1A2B3D4E5F60718293A4B7 /* MetalKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 7C1A2B3D4E5F60718293A4B8 /* MetalKit.framework */; };
 		EDDB178211F8F8C81242E044 /* Meeting.txt in Resources */ = {isa = PBXBuildFile; fileRef = 9E4BF7EE6735D45C4B008B2B /* Meeting.txt */; };
+		6BDB72681800C82A674AD476 /* DeviceRegressionGold.json in Resources */ = {isa = PBXBuildFile; fileRef = A34D2D08B4972104972B331D /* DeviceRegressionGold.json */; };
+		2FA778E22DA53855080AEA40 /* HeldOutGold.json in Resources */ = {isa = PBXBuildFile; fileRef = D25871A4DF5334FE4305DF50 /* HeldOutGold.json */; };
 		F6FFCC30458406BD745E6B8F /* TranscriptGold.json in Resources */ = {isa = PBXBuildFile; fileRef = 9ECDDF9008BC5C1D81B0ED5B /* TranscriptGold.json */; };
 /* End PBXBuildFile section */
 
@@ -32,6 +34,8 @@
 		7C1A2B3D4E5F60718293A4B6 /* Metal.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = Metal.framework; path = System/Library/Frameworks/Metal.framework; sourceTree = SDKROOT; };
 		7C1A2B3D4E5F60718293A4B8 /* MetalKit.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = MetalKit.framework; path = System/Library/Frameworks/MetalKit.framework; sourceTree = SDKROOT; };
 		9E4BF7EE6735D45C4B008B2B /* Meeting.txt */ = {isa = PBXFileReference; lastKnownFileType = text; path = Meeting.txt; sourceTree = "<group>"; };
+		A34D2D08B4972104972B331D /* DeviceRegressionGold.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; path = DeviceRegressionGold.json; sourceTree = "<group>"; };
+		D25871A4DF5334FE4305DF50 /* HeldOutGold.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; path = HeldOutGold.json; sourceTree = "<group>"; };
 		9ECDDF9008BC5C1D81B0ED5B /* TranscriptGold.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; path = TranscriptGold.json; sourceTree = "<group>"; };
 		9FD30C4F70C7867B1523579C /* Reasoning.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Reasoning.swift; sourceTree = "<group>"; };
 		B10D73DBE60830E450A3865D /* libc++.tbd */ = {isa = PBXFileReference; lastKnownFileType = "sourcecode.text-based-dylib-definition"; name = "libc++.tbd"; path = "usr/lib/libc++.tbd"; sourceTree = SDKROOT; };
@@ -94,6 +98,8 @@
 			isa = PBXGroup;
 			children = (
 				D295DD3A34AC71F52D4E5700 /* AudioModels.sha256 */,
+				A34D2D08B4972104972B331D /* DeviceRegressionGold.json */,
+				D25871A4DF5334FE4305DF50 /* HeldOutGold.json */,
 				9E4BF7EE6735D45C4B008B2B /* Meeting.txt */,
 				9ECDDF9008BC5C1D81B0ED5B /* TranscriptGold.json */,
 			);
@@ -184,6 +190,8 @@
 			buildActionMask = 2147483647;
 			files = (
 				9DF169CAF31A6FB2B27B7A98 /* AudioModels.sha256 in Resources */,
+				6BDB72681800C82A674AD476 /* DeviceRegressionGold.json in Resources */,
+				2FA778E22DA53855080AEA40 /* HeldOutGold.json in Resources */,
 				EDDB178211F8F8C81242E044 /* Meeting.txt in Resources */,
 				F6FFCC30458406BD745E6B8F /* TranscriptGold.json in Resources */,
 			);

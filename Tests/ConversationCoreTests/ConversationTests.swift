@@ -75,6 +75,47 @@ struct ConversationTests {
         #expect(report.findings.first?.evidence.count == 2)
     }
 
+    @Test func relabelledActionItemsDoNotDuplicateCommitmentsAndCopiesAreCounted() async throws {
+        let input = Conversation(segments: [
+            Segment(id: "s001", speakerId: "A", rawText: "I can review the budget if the numbers arrive today."),
+            Segment(id: "s002", speakerId: "A", rawText: "I will send the pilot report on Friday."),
+        ])
+        let report = try await SemanticPipeline.run(input, provider: RelabelProvider())
+        // s001: the commitment pass already has it, so the relabelled action item is dropped.
+        // s002: only the action item exists, so it survives as a commitment. demo99 is an example copy.
+        #expect(report.findings.map(\.kind) == [.commitment, .commitment])
+        #expect(report.findings.map { $0.evidence[0].segmentId } == ["s001", "s002"])
+        #expect(report.reclassified == 1)
+        #expect(report.exampleCopies == 1)
+        #expect(report.rejectedFindings == 2)
+    }
+
+    @Test func offersAndAcceptedRequestsAreNotCountedTwice() {
+        let segments = [
+            Segment(id: "s001", speakerId: "Nina", rawText: "Omar, can you book the room?"),
+            Segment(id: "s002", speakerId: "Omar", rawText: "Yes, I'll book it this afternoon."),
+            Segment(id: "s003", speakerId: "Omar", rawText: "I can tidy the slides if you send the numbers."),
+            Segment(id: "s004", speakerId: "Nina", rawText: "Sure."),
+        ]
+        func f(_ kind: FindingKind, _ owner: String, _ rows: [String]) -> Finding {
+            Finding(kind: kind, description: "\(kind.rawValue) \(rows)", ownerSpeakerId: owner,
+                    evidence: rows.map { Evidence(segmentId: $0, quote: "x") })
+        }
+        let (kept, merged) = SemanticPipeline.reconcilingRequests([
+            f(.actionItem, "Omar", ["s001"]), f(.commitment, "Omar", ["s002"]),          // accepted request
+            f(.actionItem, "Omar", ["s003", "s004"]), f(.commitment, "Omar", ["s003"]),  // own offer
+        ], segments: segments)
+        #expect(merged == 2)
+        #expect(kept.map(\.kind) == [.actionItem, .commitment])
+        #expect(kept[0].evidence.map(\.segmentId) == ["s001", "s002"])
+        #expect(kept[1].evidence.map(\.segmentId) == ["s003"])
+        // A commitment far from the request, or by another owner, is left alone.
+        let (untouched, none) = SemanticPipeline.reconcilingRequests([
+            f(.actionItem, "Omar", ["s001"]), f(.commitment, "Nina", ["s004"]),
+        ], segments: segments)
+        #expect(none == 0 && untouched.count == 2)
+    }
+
     @Test func outputLimitRecoveryPreservesSourceIdsAndOffsets() async throws {
         let input = Conversation(segments: [
             Segment(id: "first", rawText: "First"),
@@ -132,6 +173,24 @@ private struct TestProvider: ConversationReasoningProvider {
         return ChunkFindings(findings: [
             finding("s001", "send the report"), finding("s001", "Friday"),
             finding("s999", "Friday"), finding("s001", "Monday"), finding("s001", "Friday", speaker: "Z")
+        ])
+    }
+}
+
+private struct RelabelProvider: ConversationReasoningProvider {
+    let modelName = "Relabel test double (tests only)"
+    let inputBudget = 600
+    func readiness() async -> String? { nil }
+    func analyze(chunk: TranscriptChunk, options: ReasoningOptions) async throws -> ChunkFindings {
+        ChunkFindings(findings: [
+            Finding(kind: .commitment, description: "Review the budget if the numbers arrive", ownerSpeakerId: "A",
+                    status: .uncertain, evidence: [Evidence(segmentId: "s001", quote: "I can review the budget")]),
+            Finding(kind: .actionItem, description: "Review budget", ownerSpeakerId: "A",
+                    evidence: [Evidence(segmentId: "s001", quote: "review the budget")]),
+            Finding(kind: .actionItem, description: "Send the pilot report", ownerSpeakerId: "A", dueText: "Friday",
+                    evidence: [Evidence(segmentId: "s002", quote: "I will send the pilot report on Friday.")]),
+            Finding(kind: .actionItem, description: "Paint the sign green", ownerSpeakerId: "A",
+                    evidence: [Evidence(segmentId: "demo99", quote: "Paint the sign green")]),
         ])
     }
 }

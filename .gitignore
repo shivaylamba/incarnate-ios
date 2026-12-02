@@ -10,3 +10,4 @@ xcuserdata/
 *.wav
 *.m4a
 DerivedData-*/
+__pycache__/

@@ -161,7 +161,7 @@ actor GGUFReasoning: ConversationReasoningProvider {
         guard model == nil else { return }
         #if !targetEnvironment(simulator)
         // Refuse to load rather than be killed by jetsam: weights plus a 4k KV cache and headroom.
-        let needed = UInt64(asset.variant.size) + 900_000_000
+        let needed = ModelSizing.neededBytes(modelBytes: UInt64(asset.variant.size))
         let available = UInt64(os_proc_available_memory())
         guard available >= needed else {
             throw ConversationError.unavailable("Not enough free memory for \(asset.variant.name) (\(available / 1_000_000) MB available, about \(needed / 1_000_000) MB needed). Close other apps or choose a smaller model.")
@@ -225,28 +225,60 @@ actor GGUFReasoning: ConversationReasoningProvider {
         }
     }
 
+    /// Timing of one extraction pass, recorded for the self-test (R-2).
+    struct PassTiming: Codable, Sendable {
+        let kinds: [String]
+        let contextTokens: Int
+        let prefixTokens: Int      // decoded for this pass (0 when the shared prefix was reused)
+        let tailTokens: Int
+        let prefillSeconds: Double
+        let generatedTokens: Int
+        let decodeSeconds: Double
+        let fullVocabularyGrammarSteps: Int
+    }
+    private(set) var passTimings: [PassTiming] = []
+    private var passObserver: (@Sendable (_ kinds: [FindingKind], _ pass: Int, _ of: Int) -> Void)?
+
+    func clearPassTimings() { passTimings = [] }
+    /// Called before each pass, for "Decisions 2/5" style progress.
+    func observePasses(_ observer: (@Sendable (_ kinds: [FindingKind], _ pass: Int, _ of: Int) -> Void)?) {
+        passObserver = observer
+    }
+
     func analyze(chunk: TranscriptChunk, options: ReasoningOptions) async throws -> ChunkFindings {
         try load()
         guard let model, let vocab = llama_model_get_vocab(model) else {
             throw ConversationError.unavailable("The GGUF vocabulary could not be loaded.")
         }
+        let plan = try passes(for: chunk)
+        let tokenized = try plan.map { (prefix: try tokenize($0.prefix, vocab: vocab), tail: try tokenize($0.tail, vocab: vocab)) }
+        // Size the context to this chunk (longest prefix + tail + output), not a fixed 4,096: the KV
+        // cache and attention cost scale with n_ctx. Rounded up to 256 and capped at 4,096.
+        let longest = tokenized.map { $0.prefix.count + $0.tail.count }.max() ?? 0
+        let needed = longest + options.maximumOutputTokens + 16
+        guard needed <= 4_096 else { throw ConversationError.invalid("Chunk exceeded the GGUF context window.") }
         var config = llama_context_default_params()
-        config.n_ctx = 4_096
+        config.n_ctx = UInt32(min(4_096, (needed + 255) / 256 * 256))
         config.n_batch = 512
         config.n_threads = Int32(min(ProcessInfo.processInfo.activeProcessorCount, 4))
         config.n_threads_batch = config.n_threads
         guard let context = llama_init_from_model(model, config) else {
-            throw ConversationError.unavailable("Could not allocate a 4096-token GGUF context.")
+            throw ConversationError.unavailable("Could not allocate a \(config.n_ctx)-token GGUF context.")
         }
         defer { llama_free(context) }
+        let clock = ContinuousClock()
         var general: [Finding] = [], specialised: [Finding] = []
         var cachedPrefix: String?
         var prefixTokens: Int32 = 0
-        for pass in try passes(for: chunk) {
+        for (index, pass) in plan.enumerated() {
             try Task.checkCancellation()
+            passObserver?(pass.kinds, index + 1, plan.count)
+            let prefillStart = clock.now
+            var decodedPrefix = 0
             if pass.prefix != cachedPrefix {
                 llama_memory_seq_rm(llama_get_memory(context), -1, -1, -1)
-                prefixTokens = try decode(pass.prefix, context: context, vocab: vocab, used: 0, options: options)
+                prefixTokens = try decode(tokenized[index].prefix, context: context, used: 0)
+                decodedPrefix = Int(prefixTokens)
                 cachedPrefix = pass.prefix
             } else {
                 // Rewind to the shared prefix: drop the previous pass's tail and generated tokens.
@@ -254,9 +286,16 @@ actor GGUFReasoning: ConversationReasoningProvider {
                     throw ConversationError.invalid("Could not rewind the GGUF context.")
                 }
             }
-            _ = try decode(pass.tail, context: context, vocab: vocab, used: prefixTokens, options: options)
-            let candidates = try sample(kinds: pass.kinds, context: context, vocab: vocab, options: options).findings
-            if pass.general { general += candidates } else { specialised += candidates }
+            let tail = try decode(tokenized[index].tail, context: context, used: prefixTokens)
+            let prefillSeconds = seconds(prefillStart.duration(to: clock.now))
+            let decodeStart = clock.now
+            let result = try sample(kinds: pass.kinds, context: context, vocab: vocab, options: options)
+            passTimings.append(PassTiming(kinds: pass.kinds.map(\.rawValue), contextTokens: Int(config.n_ctx),
+                                          prefixTokens: decodedPrefix, tailTokens: Int(tail),
+                                          prefillSeconds: prefillSeconds, generatedTokens: result.tokens,
+                                          decodeSeconds: seconds(decodeStart.duration(to: clock.now)),
+                                          fullVocabularyGrammarSteps: result.fullVocabularySteps))
+            if pass.general { general += result.findings.findings } else { specialised += result.findings.findings }
         }
         switch asset.variant {
         case .qwen3:
@@ -269,45 +308,80 @@ actor GGUFReasoning: ConversationReasoningProvider {
         }
     }
 
-    /// Tokenizes and decodes `text` after `used` tokens already in the context; returns its token count.
-    private func decode(_ text: String, context: OpaquePointer, vocab: OpaquePointer, used: Int32,
-                        options: ReasoningOptions) throws -> Int32 {
-        guard !text.isEmpty else { return 0 }
+    private func seconds(_ duration: Duration) -> Double {
+        Double(duration.components.seconds) + Double(duration.components.attoseconds) / 1e18
+    }
+
+    private func tokenize(_ text: String, vocab: OpaquePointer) throws -> [llama_token] {
+        guard !text.isEmpty else { return [] }
         var tokens = [llama_token](repeating: 0, count: text.utf8.count + 8)
-        let tokenCount = text.withCString { bytes in
+        let count = text.withCString { bytes in
             llama_tokenize(vocab, bytes, Int32(text.utf8.count), &tokens, Int32(tokens.count), false, true)
         }
-        guard tokenCount > 0, Int(used + tokenCount) + options.maximumOutputTokens <= Int(llama_n_ctx(context)) else {
-            throw ConversationError.invalid("Chunk exceeded the GGUF context window.")
-        }
+        guard count > 0 else { throw ConversationError.invalid("Could not tokenize the GGUF prompt.") }
+        return Array(tokens.prefix(Int(count)))
+    }
+
+    /// Decodes `tokens` after `used` tokens already in the context; returns the token count.
+    private func decode(_ tokens: [llama_token], context: OpaquePointer, used: Int32) throws -> Int32 {
+        var tokens = tokens
         let batch = Int(llama_n_batch(context))
-        for start in stride(from: 0, to: Int(tokenCount), by: batch) {
+        for start in stride(from: 0, to: tokens.count, by: batch) {
             try Task.checkCancellation()
-            let count = min(batch, Int(tokenCount) - start)
+            let count = min(batch, tokens.count - start)
             let result = tokens.withUnsafeMutableBufferPointer {
                 llama_decode(context, llama_batch_get_one($0.baseAddress! + start, Int32(count)))
             }
             guard result == 0 else { throw ConversationError.invalid("GGUF prompt evaluation failed (\(result)).") }
         }
-        return tokenCount
+        return Int32(tokens.count)
     }
 
+    /// Greedy constrained decoding. As in llama.cpp `common_sampler_sample` (grammar_first = false), the
+    /// unconstrained argmax is checked against the grammar alone, and the grammar is applied to the
+    /// whole ~151k-token vocabulary only when that token is rejected. With greedy decoding the output
+    /// is identical to applying the grammar first; the old chain applied it to every token every step.
     private func sample(kinds: [FindingKind], context: OpaquePointer, vocab: OpaquePointer,
-                        options: ReasoningOptions) throws -> ChunkFindings {
-        guard let sampler = llama_sampler_chain_init(llama_sampler_chain_default_params()) else {
-            throw ConversationError.invalid("Could not allocate the GGUF sampler.")
-        }
-        defer { llama_sampler_free(sampler) }
+                        options: ReasoningOptions) throws -> (findings: ChunkFindings, tokens: Int, fullVocabularySteps: Int) {
         let kindRule = "kind ::= " + kinds.map { #""\""# + $0.rawValue + #"\"""# }.joined(separator: " | ")
         guard let grammar = llama_sampler_init_grammar(vocab, Self.schema + "\n" + kindRule, "root") else {
             throw ConversationError.invalid("Could not initialize constrained decoding.")
         }
-        llama_sampler_chain_add(sampler, grammar)
-        llama_sampler_chain_add(sampler, llama_sampler_init_greedy())
+        defer { llama_sampler_free(grammar) }
+        let vocabularySize = Int(llama_vocab_n_tokens(vocab))
+        var candidates = [llama_token_data](repeating: llama_token_data(id: 0, logit: 0, p: 0), count: vocabularySize)
         var bytes = Data()
-        for _ in 0..<options.maximumOutputTokens {
+        var fullSteps = 0
+        for step in 0..<options.maximumOutputTokens {
             try Task.checkCancellation()
-            var token = llama_sampler_sample(sampler, context, -1)
+            guard let logits = llama_get_logits_ith(context, -1) else {
+                throw ConversationError.invalid("GGUF returned no logits.")
+            }
+            var best = 0
+            for index in 1..<vocabularySize where logits[index] > logits[best] { best = index }
+            var token = llama_token(best)
+            var single = llama_token_data(id: token, logit: 1, p: 0)
+            let allowed = withUnsafeMutablePointer(to: &single) { pointer -> Bool in
+                var array = llama_token_data_array(data: pointer, size: 1, selected: -1, sorted: false)
+                llama_sampler_apply(grammar, &array)
+                return array.data[0].logit != -Float.infinity
+            }
+            if !allowed {
+                fullSteps += 1
+                token = candidates.withUnsafeMutableBufferPointer { buffer -> llama_token in
+                    for index in 0..<vocabularySize {
+                        buffer[index] = llama_token_data(id: llama_token(index), logit: logits[index], p: 0)
+                    }
+                    var array = llama_token_data_array(data: buffer.baseAddress, size: vocabularySize, selected: -1, sorted: false)
+                    llama_sampler_apply(grammar, &array)
+                    var choice = -1
+                    for index in 0..<array.size where array.data[index].logit != -Float.infinity
+                        && (choice < 0 || array.data[index].logit > array.data[choice].logit) { choice = index }
+                    return choice < 0 ? -1 : array.data[choice].id
+                }
+                guard token >= 0 else { throw ConversationError.invalid("The grammar allowed no next token.") }
+            }
+            llama_sampler_accept(grammar, token)
             if llama_vocab_is_eog(vocab, token) {
                 throw ConversationError.invalid("GGUF ended before producing a complete extraction.")
             }
@@ -319,7 +393,10 @@ actor GGUFReasoning: ConversationReasoningProvider {
             }
             guard length >= 0 else { throw ConversationError.invalid("GGUF returned an invalid token.") }
             bytes.append(contentsOf: piece.prefix(Int(length)).map(UInt8.init(bitPattern:)))
-            if let result = try? JSONDecoder().decode(ChunkFindings.self, from: bytes) { return result }
+            // Only a closing brace can complete the JSON object; skip the decode attempt otherwise.
+            if bytes.last == UInt8(ascii: "}"), let result = try? JSONDecoder().decode(ChunkFindings.self, from: bytes) {
+                return (result, step + 1, fullSteps)
+            }
             let result = withUnsafeMutablePointer(to: &token) { llama_decode(context, llama_batch_get_one($0, 1)) }
             guard result == 0 else { throw ConversationError.invalid("GGUF generation failed (\(result)).") }
         }

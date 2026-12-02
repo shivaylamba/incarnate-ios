@@ -26,8 +26,10 @@ string ::= "\"" ([^"\\\x00-\x1F] | "\\" ["\\/bfnrt])* "\""
 ws ::= | " " | "\n" [ \t]{0,20}
 """#
 
-func grammar(kinds: [FindingKind]) -> String {
-    schema + "\nkind ::= " + kinds.map { #""\""# + $0.rawValue + #"\"""# }.joined(separator: " | ")
+func grammar(kinds: [FindingKind], compact: Bool = false) -> String {
+    // Compact: whitespace limited to one space, so no newline-and-indent tokens before every key.
+    let rules = compact ? schema.replacingOccurrences(of: #"ws ::= | " " | "\n" [ \t]{0,20}"#, with: #"ws ::= | " ""#) : schema
+    return rules + "\nkind ::= " + kinds.map { #""\""# + $0.rawValue + #"\"""# }.joined(separator: " | ")
 }
 
 // MARK: - Variants
@@ -42,6 +44,8 @@ struct Variant: Sendable {
     let filterByPass: Bool
     /// Merge with SemanticPipeline.preferSpecialised instead of the kind-only filter.
     var reconcile = false
+    /// Grammar without newlines/indentation (fewer generated tokens).
+    var compactJSON = false
 }
 
 let variants: [String: Variant] = [
@@ -55,6 +59,7 @@ let variants: [String: Variant] = [
     "4b-reconciled": Variant(name: "4b-reconciled", passes: [.baseline, .qwen3Commitment], thinkPrefill: false, filterByPass: true, reconcile: true),
     // Research-based v2: per-kind passes with shared rules, transcript-first layout (cacheable prefix).
     "4b-v2": Variant(name: "4b-v2", passes: FindingKind.allCases.map(Pass.focusedV2), thinkPrefill: false, filterByPass: true),
+    "4b-v2-compact": Variant(name: "4b-v2-compact", passes: FindingKind.allCases.map(Pass.focusedV2), thinkPrefill: false, filterByPass: true, compactJSON: true),
     "1.7b-v2": Variant(name: "1.7b-v2", passes: FindingKind.allCases.map(Pass.focusedV2), thinkPrefill: true, filterByPass: true),
     "1.7b-focused": Variant(name: "1.7b-focused", passes: FindingKind.allCases.map(Pass.focused), thinkPrefill: true, filterByPass: true),
 ]
@@ -83,7 +88,7 @@ struct ServerProvider: ConversationReasoningProvider {
             }
             let prefill = variant.thinkPrefill ? "<think>\n\n</think>\n\n" : ""
             let prompt = "<|im_start|>system\n\(messages.system)<|im_end|>\n<|im_start|>user\n\(messages.user)<|im_end|>\n<|im_start|>assistant\n\(prefill)"
-            let candidates = try await complete(prompt: prompt, grammar: grammar(kinds: kinds), maxTokens: options.maximumOutputTokens).findings
+            let candidates = try await complete(prompt: prompt, grammar: grammar(kinds: kinds, compact: variant.compactJSON), maxTokens: options.maximumOutputTokens).findings
             if variant.reconcile {
                 if case .baseline = pass { general += candidates } else { specialised += candidates }
                 continue
@@ -114,6 +119,10 @@ struct ServerProvider: ConversationReasoningProvider {
         let timings = json["timings"] as? [String: Any]
         await stats.add(prompt: (timings?["prompt_n"] as? Int) ?? 0, predicted: (timings?["predicted_n"] as? Int) ?? 0,
                         ms: ((timings?["prompt_ms"] as? Double) ?? 0) + ((timings?["predicted_ms"] as? Double) ?? 0))
+        if ProcessInfo.processInfo.environment["EXTRACT_EVAL_RAW"] != nil {
+            let task = prompt.range(of: "Task: extract ONLY ").map { String(prompt[$0.upperBound...].prefix(14)) } ?? "pass"
+            FileHandle.standardError.write(Data("RAW [\(task)] prompt_n=\(timings?["prompt_n"] ?? "?") predicted_n=\(timings?["predicted_n"] ?? "?") \(content)\n".utf8))
+        }
         if let result = try? JSONDecoder().decode(ChunkFindings.self, from: Data(content.utf8)) { return result }
         if ProcessInfo.processInfo.environment["EXTRACT_EVAL_DEBUG"] != nil {
             FileHandle.standardError.write(Data("UNPARSED stop=\(json["stop_type"] ?? "?") limit=\(json["stopped_limit"] ?? "?") content=\(content)\n".utf8))
@@ -146,6 +155,7 @@ struct CaseResult: Encodable {
     let tp: Int, fp: Int, fn: Int
     let ownerCorrect: Int, dueCorrect: Int, statusCorrect: Int
     let rejected: Int, chunksFailed: Int
+    let exampleCopies: Int, reclassified: Int
     let seconds: Double
     let predictions: [String]
     let missed: [String]
@@ -198,26 +208,29 @@ var results: [CaseResult] = []
 for c in cases {
     let clock = ContinuousClock(); let start = clock.now
     var found: [Finding] = []; var rejected = 0; var failed = 0; var failures: [String] = []
+    var copies = 0, relabelled = 0
     do {
         let conversation = try Conversation.imported(Data(c.text.utf8), isJSON: c.id == "malformed_json")
         let report = try await SemanticPipeline.run(conversation, provider: provider)
         found = report.findings; rejected = report.rejectedFindings; failed = report.chunksFailed; failures = report.failures
+        copies = report.exampleCopies; relabelled = report.reclassified
     } catch { failures = ["import/run: \(error.localizedDescription)"] }
     let s = score(c, found)
     let r = CaseResult(id: c.id, tp: s.tp, fp: s.fp, fn: s.fn, ownerCorrect: s.owner, dueCorrect: s.due, statusCorrect: s.status,
-                       rejected: rejected, chunksFailed: failed, seconds: seconds(start.duration(to: clock.now)),
+                       rejected: rejected, chunksFailed: failed, exampleCopies: copies, reclassified: relabelled, seconds: seconds(start.duration(to: clock.now)),
                        predictions: found.map { "\($0.kind.rawValue) | \($0.description) | owner=\($0.ownerSpeakerId ?? "-") due=\($0.dueText ?? "-") status=\($0.status.rawValue) | \($0.evidence.map(\.segmentId).joined(separator: ","))" },
                        missed: s.missed, failures: failures)
     results.append(r)
-    print(String(format: "%-20@ tp=%d fp=%d fn=%d owner=%d due=%d status=%d rejected=%d failed=%d %.1fs", c.id as NSString, r.tp, r.fp, r.fn, r.ownerCorrect, r.dueCorrect, r.statusCorrect, r.rejected, r.chunksFailed, r.seconds))
+    print(String(format: "%-26@ tp=%d fp=%d fn=%d owner=%d due=%d status=%d rejected=%d copies=%d relabelled=%d failed=%d %.1fs", c.id as NSString, r.tp, r.fp, r.fn, r.ownerCorrect, r.dueCorrect, r.statusCorrect, r.rejected, r.exampleCopies, r.reclassified, r.chunksFailed, r.seconds))
 }
 let tp = results.reduce(0) { $0 + $1.tp }, fp = results.reduce(0) { $0 + $1.fp }, fn = results.reduce(0) { $0 + $1.fn }
 let p = tp + fp > 0 ? Double(tp) / Double(tp + fp) : .nan, r = tp + fn > 0 ? Double(tp) / Double(tp + fn) : .nan
 let calls = await stats.calls, pt = await stats.promptTokens, gt = await stats.predictedTokens, ms = await stats.ms
-print(String(format: "TOTAL %@ tp=%d fp=%d fn=%d precision=%.3f recall=%.3f f1=%.3f | owner=%d due=%d status=%d of %d matched | rejected=%d | calls=%d prompt_tokens=%d gen_tokens=%d model_s=%.1f",
+print(String(format: "TOTAL %@ tp=%d fp=%d fn=%d precision=%.3f recall=%.3f f1=%.3f | owner=%d due=%d status=%d of %d matched | rejected=%d example_copies=%d relabelled=%d | calls=%d prompt_tokens=%d gen_tokens=%d model_s=%.1f",
              variant.name as NSString, tp, fp, fn, p, r, 2 * p * r / (p + r), results.reduce(0) { $0 + $1.ownerCorrect },
              results.reduce(0) { $0 + $1.dueCorrect }, results.reduce(0) { $0 + $1.statusCorrect }, tp,
-             results.reduce(0) { $0 + $1.rejected }, calls, pt, gt, ms / 1000))
+             results.reduce(0) { $0 + $1.rejected }, results.reduce(0) { $0 + $1.exampleCopies },
+             results.reduce(0) { $0 + $1.reclassified }, calls, pt, gt, ms / 1000))
 if let out = flag("--out") {
     let e = JSONEncoder(); e.outputFormatting = [.prettyPrinted, .sortedKeys]
     try e.encode(results).write(to: URL(fileURLWithPath: out))

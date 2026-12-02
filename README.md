@@ -28,7 +28,13 @@ The default download is the pinned third-party Bartowski Q4_K_M quantization of 
 
 ## Install on your iPhone (one command)
 
-On a Mac with Xcode 26+ signed in to your Apple ID, with the iPhone plugged in, unlocked, trusted and in Developer Mode:
+Device prerequisites, once per phone:
+1. **Developer Mode** on: Settings → Privacy & Security → Developer Mode (the phone restarts).
+2. Plug it into the Mac, unlock it and tap **Trust**.
+3. After the first install, **trust the developer profile** (Settings → General → VPN & Device Management) **with internet on**: iOS verifies the profile online once. After that the app runs offline, including in Airplane mode.
+4. Set **Auto-Lock to Never** (Settings → Display & Brightness) while the Mac installs files or runs the self-test, or the USB connection drops.
+
+Then, on a Mac with Xcode 26+ signed in to your Apple ID:
 
 ```sh
 TEAM_ID=ABCDE12345 BUNDLE_ID=com.yourname.incarnateedge scripts/build-iphone.sh
@@ -37,7 +43,7 @@ TEAM_ID=ABCDE12345 BUNDLE_ID=com.yourname.incarnateedge scripts/build-iphone.sh
 The script builds llama.cpp with Metal, downloads the pinned models (checksums verified), signs and installs the app, and copies the model files into the app's Documents. On the phone, open Settings in the app and import them from Files → On My iPhone → Incarnate Edge.
 
 On an iPhone 15 (6 GB, no Apple Intelligence):
-- The default model is Qwen3-1.7B, but measured on the device it finds few items. Qwen3-4B loaded with about 4.3 GB available and is far more accurate, so download it (`MODEL=both`), import it and select it. Close other apps first; if it doesn't fit, the app says so instead of crashing.
+- A fresh install picks the model from the memory the app may actually use: Qwen3-4B when about 3.7 GB is free (the iPhone 15 measured about 4.3 GB), otherwise Qwen3-1.7B with a message explaining why. The 1.7B is labelled a low-memory fallback with lower accuracy; on the device it found few items. Download both (`MODEL=both`, the default) and import them. If the 4B doesn't fit at analysis time, the app says so instead of crashing.
 - Apple Foundation Models is unavailable, so use Local GGUF.
 - Parakeet ASR and diarization do not need Apple Intelligence.
 
@@ -52,7 +58,9 @@ python3 scripts/make-audio-fixtures.py
 BUNDLE_ID=com.yourname.incarnateedge DEVICE=<udid> scripts/device-selftest.sh
 ```
 
-Pass app options after `--`: `-SelfTestModel 1.7b|4b`, `-SelfTestOnly extraction|audio`, `-SelfTestFixtures alternating,overlap`, `-SelfTestIncludeLong`. Results and a progress log are copied to `.local/SelfTest/<timestamp>/`. Findings from the first iPhone 15 campaign and the resulting work list are in [improvements](docs/improvements.md).
+Pass app options after `--`: `-SelfTestModel 1.7b|4b`, `-SelfTestOnly extraction|audio`, `-SelfTestFixtures alternating,overlap`, `-SelfTestIncludeLong`, `-SelfTestExpectedSpeakers N`, `-SelfTestCompareExpectedSpeakers`, `-SelfTestSoakMinutes 60` (start over USB, then unplug for battery data). An AssemblyAI transcript saved as `.local/AudioFixtures/<name>.assemblyai.json` is pushed with the clip and used as a scoring reference.
+
+**Without a Mac:** debug and TestFlight builds have **Settings → Diagnostics → Run self-test**. It uses the bundled gold transcripts (and any clips already in Files → Incarnate Edge → SelfTest), then offers **Share results** for `results.json`. Results and a progress log are copied to `.local/SelfTest/<timestamp>/`. Findings from the first iPhone 15 campaign and the resulting work list are in [improvements](docs/improvements.md).
 
 ## Five-minute demo
 

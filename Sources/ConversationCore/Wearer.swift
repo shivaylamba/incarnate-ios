@@ -87,10 +87,27 @@ public enum WearerSession {
         case wearer(speakerId: String, score: Double, margin: Double)
         case absent(bestScore: Double?)
         case abstain(reason: String)
+        /// The best-matching speaker is above the floor but has too little clean (solo) speech yet.
+        case needsMoreSpeech(speakerId: String, cleanMs: Int, requiredMs: Int)
 
         public var wearerSpeakerId: String? {
             if case .wearer(let id, _, _) = self { return id }
             return nil
+        }
+
+        /// User-facing text, e.g. "Need 5 more seconds of your voice".
+        public var summary: String {
+            switch self {
+            case .wearer(let id, let score, let margin):
+                return "\(id) · cosine \(String(format: "%.2f", score)), lead \(String(format: "%.2f", margin))"
+            case .absent(let best):
+                return "Wearer absent" + (best.map { " · best \(String(format: "%.2f", $0))" } ?? "")
+            case .abstain(let reason):
+                return "Abstained · \(reason)"
+            case .needsMoreSpeech(_, let clean, let required):
+                let missing = Int((Double(required - clean) / 1_000).rounded(.up))
+                return "Need \(missing) more second\(missing == 1 ? "" : "s") of your voice (\(String(format: "%.1f", Double(clean) / 1_000)) s of clear solo speech so far, \(required / 1_000) s needed)"
+            }
         }
     }
 
@@ -120,10 +137,11 @@ public enum WearerSession {
             .sorted { $0.1 != $1.1 ? $0.1 > $1.1 : $0.0.speakerId < $1.0.speakerId }
         guard let best = scored.first else { return .abstain(reason: "no speaker centroids") }
         if best.1 < config.absentBelow { return .absent(bestScore: best.1) }
-        guard best.0.cleanMs >= config.minimumCleanMs else {
-            return .abstain(reason: "best speaker has \(best.0.cleanMs) ms clean speech, needs \(config.minimumCleanMs)")
-        }
         guard best.1 >= config.clusterFloor else { return .abstain(reason: "best centroid score below floor") }
+        // Only a plausible wearer is worth asking for more speech; checked after the floor.
+        guard best.0.cleanMs >= config.minimumCleanMs else {
+            return .needsMoreSpeech(speakerId: best.0.speakerId, cleanMs: best.0.cleanMs, requiredMs: config.minimumCleanMs)
+        }
         let margin = scored.count > 1 ? best.1 - scored[1].1 : 1
         guard margin >= config.clusterMargin else {
             return .abstain(reason: "two speakers are similarly close to the template")
@@ -140,7 +158,7 @@ public enum WearerSession {
               let vector, let score = cosine(vector, template) else { return .abstain }
         switch session {
         case .absent: return .unknown
-        case .abstain: return .abstain
+        case .abstain, .needsMoreSpeech: return .abstain
         case .wearer(let wearerId, _, _):
             guard windowSpeakerId == wearerId else { return .unknown }
             let competitor = speakers.filter { $0.speakerId != wearerId }

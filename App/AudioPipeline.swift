@@ -955,54 +955,13 @@ enum AudioPipeline {
                                Int((min(Double(duration) / 1_000, end) * 1_000).rounded()))
     }
 
+    /// Token-to-word grouping, word-span trimming and row splitting live in
+    /// `ConversationCore.ASRWordGrouping`, where they are unit-tested.
     private static func segments(_ output: ASRResult, duration: Int, timeline: SpeakerTimeline) -> [Segment] {
-        var pieces: [(text: String, span: MillisecondSpan?, confidence: Float?)] = []
-        for token in output.tokenTimings ?? [] {
-            let text = token.token.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !text.isEmpty, !["<blank>", "<pad>", "<s>", "</s>"].contains(text) else { continue }
-            let span = clip(token.startTime, token.endTime, duration)
-            let confidence = token.confidence.isFinite ? token.confidence : nil
-            if token.token.first?.isWhitespace == true || pieces.isEmpty {
-                pieces.append((text, span, confidence))
-            } else {
-                let last = pieces.removeLast()
-                let combinedSpan = last.span.flatMap { left in
-                    span.flatMap { MillisecondSpan(min(left.startMs, $0.startMs), max(left.endMs, $0.endMs)) }
-                }
-                pieces.append((last.text + text, combinedSpan, last.confidence.flatMap { value in confidence.map { min(value, $0) } }))
-            }
+        let tokens = (output.tokenTimings ?? []).map { token in
+            ASRToken(text: token.token, span: clip(token.startTime, token.endTime, duration),
+                     confidence: token.confidence.isFinite ? token.confidence : nil)
         }
-        if pieces.isEmpty {
-            return output.text.isEmpty ? [] : [Segment(id: "s001", rawText: output.text, timestampProvenance: "asr")]
-        }
-        var segments: [Segment] = []
-        var words: [Word] = []
-        // Rows split on speaker changes only; attribution flags are collected per row, so a word
-        // attributed by the fallback rule does not start a row of its own.
-        var current: String?
-        var flags: Set<String> = []
-        func flush() {
-            guard !words.isEmpty else { return }
-            let allTimed = words.allSatisfy { $0.startMs != nil && $0.endMs != nil }
-            var segment = Segment(id: String(format: "s%03d", segments.count + 1), speakerId: current,
-                startMs: allTimed ? words.compactMap(\.startMs).min() : nil,
-                endMs: allTimed ? words.compactMap(\.endMs).max() : nil,
-                rawText: words.map(\.text).joined(separator: " "), words: words,
-                timestampProvenance: "asr")
-            segment.qualityFlags = flags.sorted() + ["token_to_word_grouping"]
-            segments.append(segment)
-            words = []
-            flags = []
-        }
-        for piece in pieces {
-            let label = piece.span.map { timeline.turnAttribution(to: $0) } ?? (nil, "word_timing_unavailable")
-            let gap = piece.span.flatMap { next in words.last?.endMs.map { next.startMs - $0 } } ?? 0
-            if label.speaker != current || gap > 850 || words.count >= 24 { flush(); current = label.speaker }
-            if let flag = label.flag { flags.insert(flag) }
-            words.append(Word(text: piece.text, startMs: piece.span?.startMs, endMs: piece.span?.endMs,
-                              confidence: piece.confidence))
-        }
-        flush()
-        return segments
+        return ASRWordGrouping.segments(tokens, timeline: timeline, fallbackText: output.text)
     }
 }

@@ -35,9 +35,15 @@ struct WearerSessionTests {
         let far = [WearerSession.Speaker(speakerId: "S1", centroid: [0, 0, 1], cleanMs: 20_000)]
         #expect(WearerSession.decideSession(template: [1, 0, 0], speakers: far) == .absent(bestScore: 0))
         let short = [WearerSession.Speaker(speakerId: "S1", centroid: v(0), cleanMs: 7_999)]
-        guard case .abstain = WearerSession.decideSession(template: template, speakers: short) else {
-            Issue.record("expected abstain"); return
-        }
+        let decision = WearerSession.decideSession(template: template, speakers: short)
+        #expect(decision == .needsMoreSpeech(speakerId: "S1", cleanMs: 7_999, requiredMs: 8_000))
+        #expect(decision.summary.hasPrefix("Need 1 more second of your voice"))
+        // Device clip: 2.4 s of clean speech.
+        let device = WearerSession.decideSession(template: template,
+                                                 speakers: [WearerSession.Speaker(speakerId: "S1", centroid: v(0), cleanMs: 2_400)])
+        #expect(device.summary.hasPrefix("Need 6 more seconds of your voice"))
+        #expect(WearerSession.decideWindow(v(0), template: template, windowSpeakerId: "S1", session: device,
+                                           speakers: short, durationMs: 3_000) == .abstain)
     }
 
     @Test func windowsNeedAttributionDurationAndAVector() {

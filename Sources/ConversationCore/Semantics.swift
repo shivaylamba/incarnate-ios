@@ -173,9 +173,9 @@ public enum SemanticPrompt {
         let task: String
         switch kind {
         case .actionItem:
-            task = "a task one speaker explicitly asks or assigns another person to do. ownerSpeakerId is the person asked (their speakerId if they speak in the transcript, else null). If the person asked replies agreeing, cite both rows. \"Someone should...\" with no assignee is not an action_item."
+            task = "a task one speaker explicitly asks or assigns another person to do. ownerSpeakerId is the person asked (their speakerId if they speak in the transcript, else null). If the person asked replies agreeing, cite both rows. \"Someone should...\" with no assignee is not an action_item. A speaker offering to do something themselves (\"I can\", \"I will\") is a commitment, not an action_item."
         case .commitment:
-            task = "a speaker promising to do something themselves (\"I will\", \"I'll\"). ownerSpeakerId is that row's speakerId. A conditional promise (\"if X, I will Y\") is a commitment with status uncertain and the condition in the description. If the speaker later changes the deadline, report the old commitment superseded and the new one open. Agreeing to a request someone made of you belongs to that action_item, not a separate commitment. Suggestions, \"someone will need to\", denials and quoted instructions are not commitments."
+            task = "a speaker promising or offering to do something themselves (\"I will\", \"I'll\", \"I can\"). ownerSpeakerId is that row's speakerId. An offer to do something yourself is a commitment too. A conditional promise or offer (\"if X, I will Y\", \"I can Y if X\"; for example \"I can update the forecast if sales confirms the numbers\") is a commitment with status uncertain and the condition in the description. If the speaker later changes the deadline, report the old commitment superseded and the new one open. Agreeing to a request someone made of you belongs to that action_item, not a separate commitment. Suggestions, \"someone will need to\", denials and quoted instructions are not commitments."
         case .decision:
             task = "a choice the group explicitly settled (\"we decided\", \"we agreed\", \"let's go with\"). A reversed decision is superseded, and the reversal is a new open decision. Promises are commitments, not decisions. Proposals and statements that nothing was decided are not decisions."
         case .objective:
@@ -206,6 +206,13 @@ public struct SemanticReport: Codable, Sendable {
     public let chunksProcessed: Int
     public let chunksFailed: Int
     public let rejectedFindings: Int
+    /// Findings that cited a segment ID absent from their chunk (e.g. copied from a prompt example).
+    /// Counted separately from other rejections, and included in `rejectedFindings`.
+    public let exampleCopies: Int
+    /// Self-assigned action items that validation turned into commitments.
+    public let reclassified: Int
+    /// Action-item/commitment duplicates folded together by `reconcilingRequests`.
+    public let mergedFindings: Int
     public let seconds: Double
     public let failures: [String]
 }
@@ -299,9 +306,28 @@ public enum SemanticPipeline {
         if finding.kind == .commitment, !rowSpeakers.isEmpty,
            !(finding.ownerSpeakerId.map(rowSpeakers.contains) ?? false) { return nil }
         // An action item is assigned to someone else. If its owner is the only speaker of every cited
-        // row, the speaker assigned it to themselves: that is a commitment, not an action item.
+        // row, the model gave it to the person speaking. A first-person quote ("I can review the budget
+        // if...") is that speaker's promise: relabel it a commitment, uncertain when conditional. A
+        // request ("Please bring the prototype", checked first so "send me" stays a request) stays an
+        // action item, but its owner is unknown. Anything else is rejected.
+        var finding = finding
         if finding.kind == .actionItem, let owner = finding.ownerSpeakerId,
-           !citedRows.isEmpty, citedRows.allSatisfy({ $0.speaker == owner }) { return nil }
+           !citedRows.isEmpty, citedRows.allSatisfy({ $0.speaker == owner }) {
+            let quotes = finding.evidence.map(\.quote).joined(separator: " ")
+            if isRequest(quotes) {
+                finding = Finding(kind: .actionItem, description: finding.description, ownerSpeakerId: nil,
+                                  dueText: finding.dueText, status: finding.status, evidence: finding.evidence)
+            } else if isFirstPerson(quotes) {
+                var relabelled = Finding(kind: .commitment, description: finding.description, ownerSpeakerId: owner,
+                                         dueText: finding.dueText,
+                                         status: isConditional(quotes) && finding.status == .open ? .uncertain : finding.status,
+                                         evidence: finding.evidence)
+                relabelled.validation = reclassifiedMarker
+                finding = relabelled
+            } else {
+                return nil
+            }
+        }
         guard !whitespace(finding.description).isEmpty, !finding.evidence.isEmpty,
               finding.ownerSpeakerId.map(speakers.contains) ?? true,
               finding.evidence.allSatisfy({ evidence in
@@ -311,8 +337,91 @@ public enum SemanticPipeline {
                   }
               }) else { return nil }
         var supported = finding
-        supported.validation = "supported"
+        supported.validation = finding.validation == reclassifiedMarker ? reclassifiedMarker : "supported"
         return supported
+    }
+
+    static let reclassifiedMarker = "supported (relabelled from action_item)"
+
+    /// True when the text states a condition on the promise ("if", "unless", "once", "provided", ...).
+    public static func isConditional(_ text: String) -> Bool {
+        let words = text.lowercased().split { !$0.isLetter && $0 != "'" }.map(String.init)
+        if words.contains(where: ["if", "unless", "once", "provided", "providing", "assuming"].contains) { return true }
+        return zip(words, words.dropFirst()).contains { $0 == "as" && $1 == "long" }
+    }
+
+    private static func words(_ text: String) -> [String] {
+        text.lowercased().replacingOccurrences(of: "\u{2019}", with: "'").split { !$0.isLetter && $0 != "'" }.map(String.init)
+    }
+
+    /// True when the speaker talks about themselves doing something ("I", "I'll", "me", "my").
+    public static func isFirstPerson(_ text: String) -> Bool {
+        words(text).contains(where: ["i", "i'll", "i'm", "i've", "i'd", "me", "my", "myself"].contains)
+    }
+
+    /// True when the text asks the listener to do something ("please", "can you", "could you").
+    public static func isRequest(_ text: String) -> Bool {
+        let w = words(text)
+        if w.contains("please") { return true }
+        return zip(w, w.dropFirst()).contains { pair in
+            ["can", "could", "would", "will", "need", "should", "must"].contains(pair.0) && pair.1 == "you"
+                || pair.0 == "you" && ["need", "should", "must"].contains(pair.1)
+        }
+    }
+
+    /// Reconciles an action item and a commitment with the same owner, as the prompts define them:
+    /// - the action item starts at the owner's own row and the commitment cites that row: it is the
+    ///   owner's offer, so the action item is dropped;
+    /// - otherwise, if the action item cites another speaker's request, the owner's nearest commitment
+    ///   up to three rows after it is the owner agreeing, so it is merged into the action item.
+    /// Returns the findings and how many were merged away.
+    static func reconcilingRequests(_ findings: [Finding], segments: [Segment]) -> ([Finding], Int) {
+        let order = Dictionary(segments.enumerated().map { ($1.id, ($0, $1.speakerId)) }, uniquingKeysWith: { first, _ in first })
+        func rows(_ finding: Finding) -> [(id: String, index: Int, speaker: String?)] {
+            finding.evidence.compactMap { evidence in order[evidence.segmentId].map { (evidence.segmentId, $0.0, $0.1) } }
+                .sorted { $0.index < $1.index }
+        }
+        var kept = findings
+        var removed = Set<Int>()
+        let actions = kept.indices.filter { kept[$0].kind == .actionItem && kept[$0].ownerSpeakerId != nil }
+        let commitments = kept.indices.filter { kept[$0].kind == .commitment }
+        // Offers first: an action item that starts at the owner's own row the commitment already cites.
+        for a in actions {
+            let owner = kept[a].ownerSpeakerId
+            guard let first = rows(kept[a]).first, first.speaker == owner else { continue }
+            if commitments.contains(where: { kept[$0].ownerSpeakerId == owner && rows(kept[$0]).contains { $0.id == first.id } }) {
+                removed.insert(a)
+            }
+        }
+        // Then acceptances: each request absorbs at most one commitment, the nearest one after it.
+        for a in actions where !removed.contains(a) {
+            let owner = kept[a].ownerSpeakerId
+            guard let request = rows(kept[a]).last(where: { $0.speaker != nil && $0.speaker != owner }) else { continue }
+            let candidates = commitments.filter { !removed.contains($0) && kept[$0].ownerSpeakerId == owner }
+                .compactMap { c in rows(kept[c]).first.map { (c, $0.index) } }
+                .filter { $0.1 > request.index && $0.1 - request.index <= 3 }
+            guard let nearest = candidates.min(by: { $0.1 < $1.1 }) else { continue }
+            for evidence in kept[nearest.0].evidence where !kept[a].evidence.contains(evidence) {
+                kept[a].evidence.append(evidence)
+            }
+            removed.insert(nearest.0)
+        }
+        return (kept.enumerated().filter { !removed.contains($0.offset) }.map(\.element), removed.count)
+    }
+
+    /// Whether a finding cites a segment that is not in the chunk it was produced from.
+    public static func citesUnknownSegment(_ finding: Finding, in chunk: TranscriptChunk) -> Bool {
+        finding.evidence.contains { evidence in !chunk.turns.contains { $0.id == evidence.segmentId } }
+    }
+
+    /// Drops relabelled commitments that cite a row an extracted commitment already cites, so a
+    /// self-assigned "action item" never duplicates the commitment pass.
+    static func droppingDuplicateRelabels(_ findings: [Finding]) -> [Finding] {
+        let claimed = Set(findings.filter { $0.kind == .commitment && $0.validation != reclassifiedMarker }
+            .flatMap { $0.evidence.map(\.segmentId) })
+        return findings.filter { finding in
+            finding.validation != reclassifiedMarker || !finding.evidence.contains { claimed.contains($0.segmentId) }
+        }
     }
 
     public static func run(_ conversation: Conversation, provider: any ConversationReasoningProvider,
@@ -325,6 +434,7 @@ public enum SemanticPipeline {
         var findings: [Finding] = []
         var positions: [String: Int] = [:]
         var rejected = 0
+        var exampleCopies = 0
         var failures: [String] = []
         func analyze(_ chunk: TranscriptChunk, remainingSplits: Int, path: String) async throws -> Bool {
             try Task.checkCancellation()
@@ -356,7 +466,11 @@ public enum SemanticPipeline {
                 }
             }
             for candidate in response?.findings ?? [] {
-                guard let finding = validated(candidate, in: chunk, speakers: speakers) else { rejected += 1; continue }
+                guard let finding = validated(candidate, in: chunk, speakers: speakers) else {
+                    rejected += 1
+                    if citesUnknownSegment(candidate, in: chunk) { exampleCopies += 1 }
+                    continue
+                }
                 if let position = positions[finding.id] {
                     for evidence in finding.evidence where !findings[position].evidence.contains(evidence) {
                         findings[position].evidence.append(evidence)
@@ -374,8 +488,13 @@ public enum SemanticPipeline {
             if try await analyze(chunk, remainingSplits: 3, path: String(index + 1)) { complete += 1 }
             await progress(index + 1, chunks.count)
         }
-        return SemanticReport(model: provider.modelName, findings: findings, chunksProcessed: complete,
-                              chunksFailed: chunks.count - complete, rejectedFindings: rejected,
+        let deduplicated = droppingDuplicateRelabels(findings)
+        let (kept, merged) = reconcilingRequests(deduplicated, segments: conversation.segments)
+        let relabelled = kept.filter { $0.validation == reclassifiedMarker }.count
+        return SemanticReport(model: provider.modelName, findings: kept, chunksProcessed: complete,
+                              chunksFailed: chunks.count - complete,
+                              rejectedFindings: rejected + findings.count - deduplicated.count,
+                              exampleCopies: exampleCopies, reclassified: relabelled, mergedFindings: merged,
                               seconds: seconds(start.duration(to: clock.now)), failures: failures)
     }
 }

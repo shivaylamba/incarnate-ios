@@ -72,6 +72,25 @@ struct CommitmentOwnerTests {
         #expect(!SemanticPipeline.isFirstPerson("We decided to use the blue prototype."))
     }
 
+    /// Held-out t04/t00: refusals reported as open commitments.
+    @Test func refusalsAreNotOpenCommitments() {
+        #expect(SemanticPipeline.isRefusal("Then we wait for the revised draft. I won't send anything before that."))
+        #expect(SemanticPipeline.isRefusal("I'd rather not take that on this week"))
+        #expect(SemanticPipeline.isRefusal("I\u{2019}m not doing that."))
+        #expect(!SemanticPipeline.isRefusal("I won't be late: I'll send it on Friday."))
+        #expect(!SemanticPipeline.isRefusal("That's not something I said. Anyway, I will finalize the checklist tomorrow."))
+        let rows = TranscriptChunk(turns: [
+            TranscriptTurn(id: "s004", speaker: "Leo", text: "I won't send anything before that.", sourceCharacterOffset: 0),
+        ])
+        func commitment(_ status: FindingStatus) -> Finding {
+            Finding(kind: .commitment, description: "x", ownerSpeakerId: "Leo", status: status,
+                    evidence: [Evidence(segmentId: "s004", quote: "I won't send anything before that.")])
+        }
+        #expect(SemanticPipeline.validated(commitment(.uncertain), in: rows, speakers: ["Leo"]) == nil)
+        #expect(SemanticPipeline.validated(commitment(.open), in: rows, speakers: ["Leo"]) == nil)
+        #expect(SemanticPipeline.validated(commitment(.superseded), in: rows, speakers: ["Leo"]) != nil)
+    }
+
     @Test func conditionWords() {
         #expect(SemanticPipeline.isConditional("I can review it if the numbers arrive"))
         #expect(SemanticPipeline.isConditional("Once legal signs, I'll send it"))

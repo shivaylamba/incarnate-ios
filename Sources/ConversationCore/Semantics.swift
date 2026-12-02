@@ -328,6 +328,11 @@ public enum SemanticPipeline {
                 return nil
             }
         }
+        // The prompts say denials are not commitments. An open or uncertain commitment whose quotes only
+        // refuse ("I won't send anything", "I'd rather not take that on") is rejected; a superseded one
+        // ("I said I'd write it, but I won't") is a retraction and is kept.
+        if finding.kind == .commitment, finding.status == .open || finding.status == .uncertain,
+           isRefusal(finding.evidence.map(\.quote).joined(separator: " ")) { return nil }
         guard !whitespace(finding.description).isEmpty, !finding.evidence.isEmpty,
               finding.ownerSpeakerId.map(speakers.contains) ?? true,
               finding.evidence.allSatisfy({ evidence in
@@ -352,6 +357,15 @@ public enum SemanticPipeline {
 
     private static func words(_ text: String) -> [String] {
         text.lowercased().replacingOccurrences(of: "\u{2019}", with: "'").split { !$0.isLetter && $0 != "'" }.map(String.init)
+    }
+
+    /// True when the text refuses ("I won't", "I'd rather not", "I'm not doing that") and promises nothing.
+    public static func isRefusal(_ text: String) -> Bool {
+        let t = text.lowercased().replacingOccurrences(of: "\u{2019}", with: "'")
+        let refusal = #"\bi(?:'m| am) not (?:going to|doing)\b|\bi (?:won't|will not|can't|cannot|would rather not)\b|\bi'd rather not\b"#
+        let promise = #"\bi(?:'ll| will(?! not)| can(?!'t|not| not)|'m going to| am going to)\b"#
+        return t.range(of: refusal, options: .regularExpression) != nil
+            && t.range(of: promise, options: .regularExpression) == nil
     }
 
     /// True when the speaker talks about themselves doing something ("I", "I'll", "me", "my").

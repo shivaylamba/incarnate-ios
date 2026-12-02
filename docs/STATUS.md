@@ -1,5 +1,33 @@
 # Status
 
+## December 2026 update (changes on top of the Devin build)
+
+Research notes and sources: [RESEARCH.md](RESEARCH.md). Host extraction measurements: [EVALUATION.md](EVALUATION.md#host-extraction-harness).
+
+**Verified in this update.** These checks ran on Linux x86_64 with Swift 6.2.4:
+- The portable `ConversationCore` builds, and its tests pass, including new suites for session-level wearer matching, solo spans, cross-kind reconciliation and the commitment-owner rule.
+- Extraction quality was measured with `extract-eval` against llama.cpp b8500 (the same commit the app pins), using the app's own prompts, chunking and validator.
+
+**Not verified.** The app target and the Apple-only code paths below have **not been compiled**, because there is no Xcode or iOS SDK here. Build on a Mac before relying on them.
+
+| Area | Change | Why (evidence) |
+| --- | --- | --- |
+| FluidAudio | `915a392` (Jan 2026) → `v0.18.5`. `AsrManager` is now an actor with explicit `TdtDecoderState` | Upstream fixes match the measured failures: inverted AHC threshold, no constrained assignment, overlap trimmed, zero-vote spans, digital-silence FBank. See RESEARCH §1 |
+| Offline diarization | Threshold in pyannote semantics, overlap kept, constrained assignment, step 0.1, no minimum segment, zero-vote re-embed, batch 8, a supplied count used as a min/max bound | FluidAudio overlap-scored AMI-IHM DER 20.3% → 18.3%. Batch 8 peaks at about 100 MB versus about 400 MB |
+| Speaker embeddings | Zero-padded `SpeakerVector` → tiled `embedSpans`. Wearer templates versioned, so re-enrollment is required | FluidAudio #968: 1–4 s spans matched the right centroid 25–36% of the time zero-padded versus 81%+ tiled |
+| Wearer | Closed-set decision per session (`WearerSession`), with a margin over the runner-up and window margins | Absolute cosine thresholds do not transfer within one room. Thresholds are uncalibrated hypotheses |
+| Replay speakers | Rolling VBx windows plus a tracker → streaming Nemotron 3 (`fast32-split-w8a8`, pinned with checksums) | The arrival-order speaker cache keeps labels stable. The tracker had raised switches from 18/96 to 41/94 |
+| Compute | Core ML on the Neural Engine on device (CPU in the Simulator). llama.cpp Metal on device | Both were CPU-only before, which wasted the iPhone's accelerators |
+| Extraction | One context per chunk with KV prefix reuse; Qwen3-4B-Instruct-2507 option with the focused v2 prompt; commitment-owner rule; cross-kind reconciliation for Qwen3-1.7B | Measured; see EVALUATION |
+
+**Still blocked:**
+- Apple Foundation Models and SpeechTranscriber need a physical Apple Intelligence iPhone. In the Simulator, Foundation Models also need a native (non-VM) Mac with Apple Intelligence enabled; the test host was a VM.
+- Physical microphone capture, energy, device memory and airplane-mode checks are not done.
+- All diarization and wearer numbers below predate the FluidAudio upgrade, so re-run them.
+
+## Previous status (Devin build)
+
+
 - Environment inspected; simulator builds only, no signing identities.
 - P0 transcript: TXT imported through Files on virtual iPhone 17 / iOS 26.5. Portable tests cover canonical round-trip, malformed timestamps, long-turn coverage, dedupe, and evidence rejects.
 - Apple Foundation Models: directly executed generation on the Mac and both iPhone simulators. The macOS 26.6.2 `VirtualMac2,1` host reports `deviceNotEligible`. Both simulators report available but generation failed (ModelManagerServices 1026 on iOS 26.5 and 1019 on iOS 27.0 in direct probes). The guided meeting run also failed on iOS 26.5 (0/1 chunks completed). Native quality and timing are unavailable; physical iPhone not tested.

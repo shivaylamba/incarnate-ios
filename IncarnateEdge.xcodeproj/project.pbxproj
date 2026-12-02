@@ -275,6 +275,7 @@
 					"$(inherited)",
 					"\".local\"",
 				);
+				CODE_SIGN_ENTITLEMENTS = App/IncarnateEdge.entitlements;
 				INFOPLIST_FILE = App/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
@@ -297,6 +298,7 @@
 					"$(inherited)",
 					"\".local\"",
 				);
+				CODE_SIGN_ENTITLEMENTS = App/IncarnateEdge.entitlements;
 				INFOPLIST_FILE = App/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",

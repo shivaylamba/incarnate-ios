@@ -218,12 +218,15 @@ public enum SemanticPipeline {
     /// dropped too, as before.
     public static func preferSpecialised(general: [Finding], specialised: [Finding],
                                          specialisedKinds: Set<FindingKind>) -> [Finding] {
-        let claimed = Set(specialised.flatMap { $0.evidence.map(\.segmentId) })
+        // Only the specialised kinds claim rows: other kinds a specialised pass happens to return are
+        // discarded below, so they must not suppress the general pass's findings either.
+        let specialisedKept = specialised.filter { specialisedKinds.contains($0.kind) }
+        let claimed = Set(specialisedKept.flatMap { $0.evidence.map(\.segmentId) })
         let kept = general.filter { finding in
             !specialisedKinds.contains(finding.kind)
                 && !(!finding.evidence.isEmpty && finding.evidence.allSatisfy { claimed.contains($0.segmentId) })
         }
-        return kept + specialised.filter { specialisedKinds.contains($0.kind) }
+        return kept + specialisedKept
     }
 
     private static func subdivide(_ chunk: TranscriptChunk) -> [TranscriptChunk] {

@@ -323,7 +323,6 @@ enum AudioPipeline {
     /// - Step ratio 0.1 with no minimum segment duration lowered overlap-scored AMI DER from
     ///   20.3% to 18.3% in FluidAudio's benchmark, at roughly twice the segmentation cost.
     /// - Zero-vote re-embedding recovers short turns that were absorbed into a neighbour (#751).
-    /// - Chunk embeddings enable clean per-speaker centroids for wearer matching (#1018).
     /// - Constrained assignment keeps two local speakers in one window on different clusters (#802).
     static func diarizerConfig(threshold: Double, numSpeakers: Int?) -> OfflineDiarizerConfig {
         var config = OfflineDiarizerConfig.default
@@ -340,7 +339,8 @@ enum AudioPipeline {
         config.embedding.minSegmentDurationSeconds = 0
         config.zeroVoteReembed = OfflineDiarizerConfig.ZeroVoteReembed(enabled: true)
         config.postProcessing.exclusiveSegments = false
-        config.exposeChunkEmbeddings = true
+        // Chunk embeddings stay off: wearer matching uses tiled `embedSpans` on solo speech instead.
+        config.exposeChunkEmbeddings = false
         return config
     }
 

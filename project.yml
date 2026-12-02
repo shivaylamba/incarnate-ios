@@ -20,6 +20,10 @@ targets:
       - path: Fixtures
         buildPhase: resources
         excludes: ["**/*.md"]
+    entitlements:
+      path: App/IncarnateEdge.entitlements
+      properties:
+        com.apple.developer.kernel.increased-memory-limit: true
     info:
       path: App/Info.plist
       properties:

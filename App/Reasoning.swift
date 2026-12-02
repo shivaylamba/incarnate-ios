@@ -1,6 +1,7 @@
 import ConversationCore
 import CryptoKit
 import Foundation
+import os
 import FoundationModels
 import LlamaRuntime
 
@@ -158,6 +159,14 @@ actor GGUFReasoning: ConversationReasoningProvider {
     func load() throws {
         try Task.checkCancellation()
         guard model == nil else { return }
+        #if !targetEnvironment(simulator)
+        // Refuse to load rather than be killed by jetsam: weights plus a 4k KV cache and headroom.
+        let needed = UInt64(asset.variant.size) + 900_000_000
+        let available = UInt64(os_proc_available_memory())
+        guard available >= needed else {
+            throw ConversationError.unavailable("Not enough free memory for \(asset.variant.name) (\(available / 1_000_000) MB available, about \(needed / 1_000_000) MB needed). Close other apps or choose a smaller model.")
+        }
+        #endif
         llama_backend_init()
         var parameters = llama_model_default_params()
         // Offload all layers to Metal on device (the iphoneos slice is built with GGML_METAL=ON);

@@ -127,7 +127,7 @@ private struct Workbench: View {
     private var modelNotice: String? {
         switch model {
         case .apple: AppleReasoning.availability
-        case .gguf, .ggufQwen3, .ggufLarge:
+        case .gguf, .ggufQwen3, .ggufLarge, .ggufQwen3Instruct4B:
             model.variant.map(ggufReady.contains) == true ? nil : "Import the selected Qwen model in Settings."
         }
     }

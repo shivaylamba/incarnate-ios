@@ -266,7 +266,43 @@ Both sets are small, so treat differences of one or two items as noise.
 - Qwen3-1.7B Q4_K_M: bartowski `dcb1915`, the app's default.
 - Qwen3-4B-Instruct-2507 Q4_K_M: bartowski `ae44f08`, SHA-256 `2fde00ce…`, Apache-2.0 upstream.
 
-RESULTS_TABLE
+**Results** (precision / recall / F1; owner, due and status correct over matched items; quote-validator rejections). These are single deterministic runs, and the grammar is the bounded-whitespace version unless marked.
+
+*Devin's 12 short gold cases (12 items):*
+
+| Model | Prompts and merge | P | R | F1 | Owner / due / status | Rejected |
+| --- | --- | ---: | ---: | ---: | --- | ---: |
+| Qwen3-1.7B | App default (general + commitment pass, kind filter) | 0.67 | 0.50 | 0.57 | 6/5/4 of 6 | 6 |
+| Qwen3-1.7B | Default + `preferSpecialised` + owner rule | 0.75 | 0.50 | 0.60 | 6/5/4 of 6 | 6 |
+| Qwen3-1.7B | Focused v2.1 (five passes) | 0.45 | 0.42 | 0.44 | 1/3/4 of 5 | 11 |
+| Qwen3-4B-2507 | App default prompts † | 0.48 | 0.83 | 0.61 | 8/9/3 of 10 | 0 |
+| Qwen3-4B-2507 | Default + `preferSpecialised` + owner rule † | 0.56 | 0.75 | 0.64 | 8/8/3 of 9 | 1 |
+| Qwen3-4B-2507 | App focused prompts (five passes) † | 0.32 | 0.92 | 0.48 | 5/9/8 of 11 | 0 |
+| Qwen3-4B-2507 | Focused v2 + owner rule † | 0.55 | 1.00 | 0.71 | 7/11/12 of 12 | 0 |
+| **Qwen3-4B-2507** | **Focused v2.1 + both rules** | **0.67** | **1.00** | **0.80** | **9/12/12 of 12** | 5 |
+
+*Held-out set, 11 independent meetings (22 required items):*
+
+| Model | Prompts and merge | P | R | F1 | Owner / due / status | Rejected |
+| --- | --- | ---: | ---: | ---: | --- | ---: |
+| Qwen3-1.7B | App default | 0.36 | 0.18 | 0.24 | 4/4/3 of 4 | 8 |
+| Qwen3-1.7B | Focused v2.1 | 0.50 | 0.14 | 0.21 | 0/0/3 of 3 | 18 |
+| Qwen3-4B-2507 | App default prompts † | 0.40 | 0.82 | 0.54 | 13/16/13 of 18 | 4 |
+| Qwen3-4B-2507 | Focused v2 + owner rule † | 0.46 | 0.86 | 0.60 | 7/17/14 of 19 | 10 |
+| **Qwen3-4B-2507** | **Focused v2.1 + both rules** | **0.64** | **0.95** | **0.76** | **18/17/15 of 21** | 10 |
+
+† Measured with the original unbounded-whitespace grammar. The 1.7B default scored the same with both grammars. With the unbounded grammar, a first v2.1 run lost 2 of 12 chunks: Qwen3-4B emitted `{` and then 767 whitespace tokens. The bounded `ws` rule from llama.cpp's `grammars/json.gbnf` fixed this, and the fix is in the app.
+
+**Decisions:**
+- New installs default to Qwen3-4B-Instruct-2507 with focused v2.1 passes, because it is the best configuration on both sets.
+- Qwen3-1.7B keeps the app's two-pass prompts plus `preferSpecialised`. v2.1 hurts the smaller model: its quotes and owners are rejected far more often.
+- The 4B default's measured cost is five passes per chunk. On device, KV prefix reuse means the transcript is prefilled once, not five times. iPhone latency has not been measured. Host CPU model time for the 12 short cases was about 8–14 minutes on 4 cores, which is not representative.
+- Remaining 4B errors on the held-out set:
+  - extra open questions;
+  - one sentence reported as a decision and an action item;
+  - quotes rejected where the model dropped "uh";
+  - an injected `SYSTEM:` line that still produced an action item.
+
 
 **Error analysis** (from the per-case JSON under `.local/eval/`):
 - *Qwen3-1.7B default.* The general pass labels first-person promises as decisions, and these survive because the commitment filter is by kind only. It misses the open question and the action item.
@@ -279,4 +315,4 @@ RESULTS_TABLE
 - A commitment's owner must be a speaker of its cited rows, when those rows carry speaker IDs.
 - An action item whose owner is the only speaker of every cited row is a self-promise, so it is rejected.
 
-Cross-kind reconciliation (`preferSpecialised`) is applied only where it measured better.
+Cross-kind reconciliation (`preferSpecialised`) is used only for Qwen3-1.7B, where it measured better. It hurt Qwen3-4B, whose commitment pass cites rows broadly.

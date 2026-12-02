@@ -2,7 +2,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 mkdir -p .local
-case "${1:-qwen3-1.7b}" in
+case "${1:-qwen3-4b}" in
   1.5b)
     model=Qwen2.5-1.5B-Instruct-GGUF
     revision=91cad51170dc346986eccefdc2dd33a9da36ead9

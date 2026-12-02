@@ -18,13 +18,13 @@ STAGE_LOCAL_FIXTURES=1 scripts/run-simulator.sh <booted-simulator-UDID>
 
 The llama build uses CMake; audio fixture generation uses Python 3, macOS `say` and FFmpeg. Downloads are explicit, pinned and kept in ignored `.local/`. The checked-in Xcode project does not require XcodeGen to build. The simulator command sets `CODE_SIGNING_ALLOWED=NO SWIFT_VERSION=5.0` for the pinned FluidAudio dependency. A physical iPhone build needs an iOS 26 device and a signing team; it was not tested.
 
-In **Settings**, import the pinned Qwen GGUF and install the `AudioModels` folder from Files → On My iPhone → Incarnate Edge. **Local GGUF · Qwen3 1.7B** is the default when no preference is saved. Importing weights does not change the selected provider. The tested simulators reported Apple Foundation Models available, but actual generation failed; the Mac VM reported ineligible. See [evaluation](docs/EVALUATION.md) for runtime errors.
+In **Settings**, import the pinned Qwen GGUF and install the `AudioModels` folder from Files → On My iPhone → Incarnate Edge. **Local GGUF · Qwen3 4B Instruct** (Qwen3-4B-Instruct-2507, about 2.5 GB, Apache-2.0) is the default when no preference is saved. It needs roughly 3.4 GB of free memory, and the app refuses to load it with a clear message on phones that can't fit it. Qwen3 1.7B (`scripts/download-gguf.sh qwen3-1.7b`) remains available for those phones. Importing weights does not change the selected provider. The tested simulators reported Apple Foundation Models available, but actual generation failed; the Mac VM reported ineligible. See [evaluation](docs/EVALUATION.md) for runtime errors.
 
 In **Audio → Batch audio**, select **Apple SpeechTranscriber (en-US)** and **Install Apple Speech Assets (en-US)** to request the system-managed assets. The tested iOS 26.5 simulator returned an unsupported runtime status and did not install the assets. Parakeet is the default; choosing Apple does not silently switch providers.
 
 For the optional 3B recall experiment, review the [Qwen Research License (non-commercial evaluation only)](https://huggingface.co/Qwen/Qwen2.5-3B-Instruct-GGUF/blob/7dabda4d13d513e3e842b20f0d435c732f172cbe/LICENSE), run `scripts/download-gguf.sh 3b`, stage and import it, then select **Local GGUF · 3B**. The faster optional 1.5B artifact uses Apache-2.0; download with `scripts/download-gguf.sh 1.5b` and select **Local GGUF**.
 
-The default download is the pinned third-party Bartowski Q4_K_M quantization of [Qwen3-1.7B](https://huggingface.co/Qwen/Qwen3-1.7B), whose upstream weights are Apache-2.0. See [the fixture results](docs/EVALUATION.md) for accuracy and latency tradeoffs.
+The default download is the pinned third-party Bartowski Q4_K_M quantization of [Qwen3-4B-Instruct-2507](https://huggingface.co/Qwen/Qwen3-4B-Instruct-2507), whose upstream weights are Apache-2.0. See [the fixture results](docs/EVALUATION.md) for accuracy and latency tradeoffs.
 
 ## Five-minute demo
 
@@ -33,4 +33,13 @@ The default download is the pinned third-party Bartowski Q4_K_M quantization of 
 3. In **Audio**, import `alternating.wav`, inspect the speaker timeline and measured behavior, and save the JSON report. Anonymous labels are not wearer identity; compare the predicted count with the two reference voices.
 4. In **Benchmarks**, inspect stage timings and export CSV. Check [evaluation](docs/EVALUATION.md) for quality denominators and [feasibility](docs/FEASIBILITY_REPORT.md) for the untested areas.
 
-See [architecture](docs/ARCHITECTURE.md), [privacy](docs/PRIVACY.md), and [status](docs/STATUS.md).
+See [architecture](docs/ARCHITECTURE.md), [privacy](docs/PRIVACY.md), [status](docs/STATUS.md) and [research notes](docs/RESEARCH.md). The December 2026 changes are summarised at the top of [status](docs/STATUS.md).
+
+### Host extraction evaluation (no device needed)
+
+```sh
+# Build llama.cpp b8500 (the app's pinned commit) for the host, then:
+llama-server -m .local/qwen3-4b-instruct-2507-q4_k_m.gguf -c 4096 --port 8080 &
+swift run -c release extract-eval 4b-v2                                    # Fixtures/TranscriptGold.json
+swift run -c release extract-eval 4b-v2 --gold Fixtures/HeldOutGold.json   # independent held-out set
+```

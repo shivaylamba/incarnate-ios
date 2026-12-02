@@ -18,7 +18,7 @@ Research notes and sources: [RESEARCH.md](RESEARCH.md). Host extraction measurem
 | Wearer | Closed-set decision per session (`WearerSession`), with a margin over the runner-up and window margins | Absolute cosine thresholds do not transfer within one room. Thresholds are uncalibrated hypotheses |
 | Replay speakers | Rolling VBx windows plus a tracker → streaming Nemotron 3 (`fast32-split-w8a8`, pinned with checksums) | The arrival-order speaker cache keeps labels stable. The tracker had raised switches from 18/96 to 41/94 |
 | Compute | Core ML on the Neural Engine on device (CPU in the Simulator). llama.cpp Metal on device | Both were CPU-only before, which wasted the iPhone's accelerators |
-| Extraction | One context per chunk with KV prefix reuse; Qwen3-4B-Instruct-2507 option with the focused v2 prompt; commitment-owner rule; cross-kind reconciliation for Qwen3-1.7B | Measured; see EVALUATION |
+| Extraction | Default Qwen3-4B-Instruct-2507 with focused v2.1 passes, one context per chunk with KV prefix reuse, a bounded grammar `ws`, and commitment-owner and self-assigned-action rules. Qwen3-1.7B adds cross-kind reconciliation. A memory guard and the increased-memory entitlement are added | Held-out F1 0.24 → 0.76 (see EVALUATION). The unbounded grammar lost whole chunks to runaway whitespace |
 
 **Still blocked:**
 - Apple Foundation Models and SpeechTranscriber need a physical Apple Intelligence iPhone. In the Simulator, Foundation Models also need a native (non-VM) Mac with Apple Intelligence enabled; the test host was a VM.

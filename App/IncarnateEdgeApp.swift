@@ -81,7 +81,9 @@ private struct Workbench: View {
     @State private var audioModelsReady = false
     @State private var speechProvider = BatchSpeechProvider.parakeet
     @State private var appleSpeechStatus: String?
-    @AppStorage("reasoningProvider") private var model: ModelChoice = .ggufQwen3
+    // Default for new installs: Qwen3-4B-Instruct-2507 with focused v2.1 passes, the best measured
+    // configuration (docs/EVALUATION.md "Host extraction harness"). Saved preferences are kept.
+    @AppStorage("reasoningProvider") private var model: ModelChoice = .ggufQwen3Instruct4B
     @State private var ggufReady: Set<GGUFVariant> = []
     @State private var clusteringThreshold = 0.6
     @State private var expectedSpeakerCount: Int?

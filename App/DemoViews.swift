@@ -417,7 +417,7 @@ struct RecordSheet: View {
                     .padding(.horizontal)
                 Text(recorder.isRecording
                      ? "Listening… Put the phone between the speakers."
-                     : "Records up to 10 minutes. Everything stays on this iPhone.")
+                     : "Records up to 50 minutes, even with the screen locked. Everything stays on this iPhone.")
                     .font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
                 VStack(spacing: 8) {
                     Text("How many people are talking?").font(.footnote).foregroundStyle(.secondary)
@@ -528,7 +528,7 @@ struct ProcessingView: View {
             .padding(22)
             .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 24, style: .continuous))
             .padding(.horizontal, 24)
-            Text("Nothing is uploaded. A short conversation usually takes one to two minutes.")
+            Text("Nothing is uploaded. A short conversation takes one to two minutes; a long meeting can take much longer. Keep the app open.")
                 .font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center).padding(.horizontal, 40)
             Spacer()
             Button("Cancel", role: .cancel) { store.cancel() }.padding(.bottom)

@@ -22,6 +22,10 @@
 	<string>1</string>
 	<key>LSSupportsOpeningDocumentsInPlace</key>
 	<true/>
+	<key>UIBackgroundModes</key>
+	<array>
+		<string>audio</string>
+	</array>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Incarnate records the conversations you choose to capture and analyses them on this iPhone. Nothing is uploaded.</string>
 	<key>UIFileSharingEnabled</key>

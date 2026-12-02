@@ -1,12 +1,14 @@
 import AVFoundation
 import ConversationCore
 import Foundation
+import UIKit
 
 /// Records 16 kHz mono WAV into the private recordings folder for the batch pipeline.
-/// Stops automatically at 10 minutes, the pipeline's input limit.
+/// Stops automatically at 50 minutes, the pipeline's input limit. Keeps recording with the screen
+/// locked (UIBackgroundModes audio) and keeps the screen awake while the record sheet is open.
 @MainActor
 final class DemoRecorder: ObservableObject {
-    static let limit: TimeInterval = 600
+    static let limit: TimeInterval = 3_000
 
     @Published private(set) var isRecording = false
     @Published private(set) var elapsed: TimeInterval = 0
@@ -43,6 +45,7 @@ final class DemoRecorder: ObservableObject {
             elapsed = 0
             levels = Array(repeating: 0, count: levels.count)
             isRecording = true
+            UIApplication.shared.isIdleTimerDisabled = true
             meter = Task { [weak self] in
                 while !Task.isCancelled {
                     try? await Task.sleep(for: .milliseconds(80))
@@ -74,6 +77,7 @@ final class DemoRecorder: ObservableObject {
         recorder?.stop()
         recorder = nil
         isRecording = false
+        UIApplication.shared.isIdleTimerDisabled = false
         try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
         guard let url else { return nil }
         if duration < 1 && elapsed < 1 {

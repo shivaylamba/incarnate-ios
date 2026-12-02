@@ -29,7 +29,7 @@ have to be added once from Files (Settings shows what is missing).
 | Screen | What it shows |
 | --- | --- |
 | **Today** | The latest conversation with a suggested next step, your open follow-ups (tick them off), earlier conversations |
-| **Record** (red button) | Live level meter and timer, up to 10 minutes. Optionally say how many people are talking; it helps tell similar voices apart |
+| **Record** (red button) | Live level meter and timer, up to 50 minutes; recording continues with the screen locked. Optionally say how many people are talking; it helps tell similar voices apart |
 | **Conversation** | Who spoke and how much (tap a person to name them), decisions, follow-ups, open questions and goals. Tap the quote icon to see the exact words and the play button to hear them. "How it went" shows pace, long pauses, interruptions and filler words. Full transcript at the bottom. Share sends a plain-text summary |
 | **Moments** | Every analysed conversation by day; swipe to delete |
 | **Settings** (top-left) | Model choice, what is installed, delete everything, Developer tools (the original workbench and self-test) |
@@ -40,7 +40,9 @@ when you can't record.
 ## What to expect
 
 - Processing time: about one to two minutes for a short conversation on an iPhone 15 with Qwen3-4B. The
-  extraction step dominates; the progress screen shows which kind of finding it is on.
+  extraction step dominates and grows with length: it reads the transcript in chunks of about 1,700 tokens
+  (roughly 10 minutes of speech each), five passes per chunk, so a 50-minute meeting can take tens of
+  minutes. Keep the app open while it works; the progress screen shows which kind of finding it is on.
 - Quality, measured on text transcripts (host harness, `docs/improvements.md` §7): all 22 items found on the
   held-out set with precision 0.67, and 12/12 on the main set with precision 0.75. Some extra items are
   expected. On recorded audio, quality also depends on transcription and speaker separation: similar voices

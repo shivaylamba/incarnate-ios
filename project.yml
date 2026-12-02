@@ -31,6 +31,7 @@ targets:
         UILaunchScreen: {}
         LSSupportsOpeningDocumentsInPlace: true
         UIFileSharingEnabled: true
+        UIBackgroundModes: [audio]   # keep recording when the screen locks
     dependencies:
       - package: ConversationCore
       - package: FluidAudio

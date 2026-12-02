@@ -111,6 +111,19 @@ struct AudioAssets: Sendable {
     static let diarizerNames = ["Segmentation", "Embedding", "FBank", "PldaRho"]
     var asr: URL { directory.appending(path: "Parakeet") }
     var diarizer: URL { directory.appending(path: "Diarizer") }
+    /// Nemotron 3 Diarization (streaming Sortformer, 8 arrival-ordered speakers), preset
+    /// `fast32-split-w8a8`, pinned at FluidInference/nemotron-3-diarization-coreml 25a90f9 (OpenMDW 1.1).
+    var nemotron: URL { directory.appending(path: "Nemotron3") }
+    static let nemotronPreset = "fast32-split-w8a8"
+    var nemotronReady: Bool {
+        let files = FileManager.default
+        let bundle = nemotron.appending(path: "Nemotron3Diarizer_s32_split_w8a8.mlmodelc")
+        return ["coremldata.bin", "model.mil", "weights/weight.bin"].allSatisfy {
+            files.fileExists(atPath: bundle.appending(path: $0).path)
+        } && ["learnable_sil_emb.bin", "pre_encode_proj_t.bin"].allSatisfy {
+            files.fileExists(atPath: nemotron.appending(path: $0).path)
+        }
+    }
     var asrReady: Bool { ready(asr, Self.asrNames, "parakeet_v3_vocab.json") }
     var diarizerReady: Bool { ready(diarizer, Self.diarizerNames, "plda-parameters.json") }
 
@@ -122,8 +135,8 @@ struct AudioAssets: Sendable {
         let parent = directory.deletingLastPathComponent()
         try files.createDirectory(at: parent, withIntermediateDirectories: true,
                                   attributes: [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication])
-        guard try parent.resourceValues(forKeys: [.volumeAvailableCapacityKey]).volumeAvailableCapacity ?? 0 >= 530_000_000 else {
-            throw ConversationError.invalid("Free at least 530 MB to install the audio models.")
+        guard try parent.resourceValues(forKeys: [.volumeAvailableCapacityKey]).volumeAvailableCapacity ?? 0 >= 640_000_000 else {
+            throw ConversationError.invalid("Free at least 640 MB to install the audio models.")
         }
         var staging = parent.appending(path: UUID().uuidString, directoryHint: .isDirectory)
         defer { try? files.removeItem(at: staging) }
@@ -416,37 +429,67 @@ enum AudioPipeline {
         }
     }
 
+    /// Live speaker activity for paced replay with Nemotron 3 Diarization.
+    ///
+    /// The previous approach re-ran the offline diarizer on rolling 10 s windows and matched labels
+    /// across windows with a centroid tracker; label switches rose (18/96 → 41/94 eligible pairs on
+    /// VoxConverse) because every run permutes labels. Nemotron 3 is a streaming Sortformer with an
+    /// arrival-order speaker cache: slots keep their identity for the whole stream, so no
+    /// cross-window matching is needed (arXiv 2611.12246; FluidAudio #883). The streaming path is
+    /// frame-exact with its offline path, sees only audio that has been released by the pacing
+    /// clock, and reports up to 8 speakers at 10 ms resolution. `fast32` adds ~2.88 s of lookahead.
     private static func replaySpeakers(_ samples: [Float], assets: AudioAssets, clusteringThreshold: Double,
                                        epoch: ContinuousClock.Instant,
                                        publish: @Sendable (ReplaySpeakerUpdate) async -> Void) async {
-        let durationMs = (samples.count + 15) / 16
-        guard durationMs >= ReplayCadence.minimumSpeakerWindowMs else {
-            await publish(.unavailable("Replay needs at least three seconds for a speaker window."))
+        _ = clusteringThreshold // not used by the streaming diarizer
+        guard assets.nemotronReady else {
+            await publish(.unavailable("Install the AudioModels folder that includes Nemotron3 (scripts/download-audio-models.sh)."))
             return
         }
         do {
-            let manager = OfflineDiarizerManager(config: diarizerConfig(threshold: clusteringThreshold, numSpeakers: nil))
-            manager.initialize(models: try diarizerModels(assets.diarizer))
+            guard let config = Nemotron3Config.preset(named: AudioAssets.nemotronPreset) else {
+                throw ConversationError.unavailable("Unknown Nemotron 3 preset.")
+            }
+            let models = try await Nemotron3Models.load(config: config, directory: assets.nemotron, computeUnits: computeUnits)
+            let diarizer = Nemotron3Diarizer(config: config, models: models)
+            diarizer.reset()
             let clock = ContinuousClock()
             func elapsedMs() -> Int { Int(seconds(epoch.duration(to: clock.now)) * 1_000) }
-            var tracker = ReplaySpeakerTracker()
-            var next = min(ReplayCadence.speakerWindowMs, durationMs)
-            while !Task.isCancelled {
-                try await clock.sleep(until: epoch.advanced(by: .milliseconds(next)))
-                guard let window = ReplayCadence.speakerWindow(durationMs: durationMs, scheduledEndMs: next,
-                                                               elapsedMs: elapsedMs()) else { continue }
-                let start = window.startMs * 16
-                let end = min(samples.count, window.endMs * 16)
-                let result = try await manager.process(audio: Array(samples[start..<end]))
-                try Task.checkCancellation()
-                let intervals = speakerIntervals(result, duration: window.length, canonicalLabels: false)
-                let embeddings = result.speakerDatabase?.mapValues { $0.map(Double.init) } ?? [:]
-                let tracked = tracker.map(window: window, intervals: intervals, embeddings: embeddings)
-                await publish(.window(window, intervals: tracked,
-                                      latencyMs: max(0, elapsedMs() - window.endMs)))
-                if window.endMs == durationMs { break }
-                next = min(durationMs, window.endMs + ReplayCadence.speakerHopMs)
+            var probabilities: [Float] = []
+            var frames = 0
+            var lastPublishedFrames = 0
+            func publishActivity() async {
+                let segments = Nemotron3Diarizer.segments(probabilities: probabilities, frameCount: frames,
+                                                          numSpeakers: config.numSpeakers)
+                let intervals = segments.compactMap { segment -> SpeakerInterval? in
+                    let start = Int((Double(segment.startSeconds) * 1_000).rounded())
+                    let end = Int((Double(segment.endSeconds) * 1_000).rounded())
+                    guard end > start else { return nil }
+                    return SpeakerInterval(speakerId: "S\(segment.speakerIndex + 1)", startMs: start, endMs: end,
+                                           timestampProvenance: "nemotron3_streaming")
+                }
+                guard let window = MillisecondSpan(0, max(1, frames * 10)) else { return }
+                await publish(.window(window, intervals: intervals, latencyMs: max(0, elapsedMs() - frames * 10)))
+                lastPublishedFrames = frames
             }
+            let frameSize = ReplayCadence.frameMs * 16
+            for start in stride(from: 0, to: samples.count, by: frameSize) {
+                try Task.checkCancellation()
+                let end = min(start + frameSize, samples.count)
+                // Release audio only once its end time has passed on the replay clock (no future access).
+                try await clock.sleep(until: epoch.advanced(by: .milliseconds((end + 15) / 16)))
+                diarizer.appendAudio(Array(samples[start..<end]))
+                for chunk in try diarizer.processBufferedAudio() {
+                    probabilities += chunk.probabilities
+                    frames += chunk.frameCount
+                }
+                if frames - lastPublishedFrames >= 100 { await publishActivity() }
+            }
+            for chunk in try diarizer.finishStream() {
+                probabilities += chunk.probabilities
+                frames += chunk.frameCount
+            }
+            await publishActivity()
         } catch is CancellationError {
             return
         } catch {

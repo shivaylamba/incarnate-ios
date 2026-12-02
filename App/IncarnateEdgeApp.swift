@@ -173,6 +173,12 @@ private struct Workbench: View {
             Button("OK") { notice = nil }
         } message: { Text(notice ?? "") }
         .task {
+            // Phones with less than 8 GB (e.g. iPhone 15, 6 GB) cannot reliably hold the 4B model, so a
+            // first launch there defaults to Qwen3-1.7B. A provider the user already picked is kept.
+            if UserDefaults.standard.object(forKey: "reasoningProvider") == nil,
+               ProcessInfo.processInfo.physicalMemory < 7_500_000_000 {
+                model = .ggufQwen3
+            }
             audioModelsReady = audioAssets.asrReady && audioAssets.diarizerReady
             if FileManager.default.fileExists(atPath: fillerURL.path) {
                 do { fillerProfile = try JSONDecoder().decode(FillerProfile.self, from: Data(contentsOf: fillerURL)) }

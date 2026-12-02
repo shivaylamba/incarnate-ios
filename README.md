@@ -26,6 +26,21 @@ For the optional 3B recall experiment, review the [Qwen Research License (non-co
 
 The default download is the pinned third-party Bartowski Q4_K_M quantization of [Qwen3-4B-Instruct-2507](https://huggingface.co/Qwen/Qwen3-4B-Instruct-2507), whose upstream weights are Apache-2.0. See [the fixture results](docs/EVALUATION.md) for accuracy and latency tradeoffs.
 
+## Install on your iPhone (one command)
+
+On a Mac with Xcode 26+ signed in to your Apple ID, with the iPhone plugged in, unlocked, trusted and in Developer Mode:
+
+```sh
+TEAM_ID=ABCDE12345 BUNDLE_ID=com.yourname.incarnateedge scripts/build-iphone.sh
+```
+
+The script builds llama.cpp with Metal, downloads the pinned models (checksums verified), signs and installs the app, and copies the model files into the app's Documents. On the phone, open Settings in the app and import them from Files → On My iPhone → Incarnate Edge.
+
+On an iPhone 15 (6 GB, no Apple Intelligence):
+- The default model is Qwen3-1.7B. Qwen3-4B may not fit; if it doesn't, the app says so instead of crashing.
+- Apple Foundation Models is unavailable, so use Local GGUF.
+- Parakeet ASR and diarization do not need Apple Intelligence.
+
 ## Five-minute demo
 
 1. After setup, enable airplane mode on a physical device if available (this has not been verified here). On the simulator, use the staged files.

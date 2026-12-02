@@ -1,5 +1,7 @@
 # Incarnate Edge for iOS
 
+> **Trying the app?** See [the demo guide](docs/DEMO.md): record a conversation and get who spoke, decisions, follow-ups and open questions, all on the iPhone. The engineering workbench is under Settings › Developer tools.
+
 A native SwiftUI feasibility workbench for local transcript extraction, batch speech recognition, anonymous diarization and deterministic delivery metrics. It is not a production app or an AssemblyAI replacement.
 
 ## Run on an iOS 26 simulator

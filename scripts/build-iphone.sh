@@ -99,9 +99,11 @@ xcrun devicectl device process launch --device "$UDID" "$BUNDLE_ID" || true
 cat <<'DONE'
 
 Installed. On the iPhone:
-  1. If iOS says "Untrusted Developer": Settings > General > VPN & Device Management > trust your team.
-  2. In the app: Settings > import the Qwen GGUF and install the AudioModels folder from
-     Files > On My iPhone > Incarnate Edge (files are already there; import verifies checksums).
-  3. iPhone 15 (6 GB) defaults to Qwen3-1.7B. Qwen3-4B may not fit; the app says so instead of crashing.
-  4. Apple Foundation Models is unavailable on iPhone 15 (needs 15 Pro or later); use Local GGUF.
+  1. If iOS says "Untrusted Developer": Settings > General > VPN & Device Management > trust your team
+     (needs internet once).
+  2. Open Incarnate. On first launch it installs the models it finds in its Files folder by itself
+     (about a minute, checksums verified), then opens on "Today".
+  3. Tap the red record button, talk, tap stop: the transcript, speakers, decisions and follow-ups
+     appear after a minute or two, all computed on the phone. "Try a sample" works without recording.
+  4. The engineering workbench and self-test are under Settings (top-left) > Developer tools.
 DONE

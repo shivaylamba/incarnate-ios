@@ -10,7 +10,8 @@ import UniformTypeIdentifiers
 struct IncarnateEdgeApp: App {
     var body: some Scene {
         WindowGroup {
-            if SelfTest.requested { SelfTestView() } else { Workbench() }
+            // The simple demo UI is the default; the diagnostic workbench is under Settings › Developer tools.
+            if SelfTest.requested { SelfTestView() } else { DemoRootView() }
         }
     }
 }
@@ -80,7 +81,7 @@ private struct SessionExport: Codable {
     let networkPolicy: String
 }
 
-private struct Workbench: View {
+struct Workbench: View {
     @State private var tab: Tab = .transcript
     @State private var conversation: Conversation?
     @State private var semantic: SemanticReport?

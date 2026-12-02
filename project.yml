@@ -27,7 +27,7 @@ targets:
     info:
       path: App/Info.plist
       properties:
-        CFBundleDisplayName: Incarnate Edge
+        CFBundleDisplayName: Incarnate
         UILaunchScreen: {}
         LSSupportsOpeningDocumentsInPlace: true
         UIFileSharingEnabled: true

@@ -7,6 +7,10 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		83A72BE4FF7876A27BF9F725 /* DemoStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 97F23A5ECAC2E874CC72E8C1 /* DemoStore.swift */; };
+		007BA18F6D4CF18BCD6B632E /* DemoCapture.swift in Sources */ = {isa = PBXBuildFile; fileRef = B9E4C50350FF83F0DD37709D /* DemoCapture.swift */; };
+		2D9F9B7BE71D7646A72B6482 /* DemoViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = F7283D803B1D16C759AC168E /* DemoViews.swift */; };
+		128DC90281503624E64183BE /* DemoMomentView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 47E48927C27D72D6139DAD9D /* DemoMomentView.swift */; };
 		A1B2C3D4E5F60718293A4B5C /* SelfTest.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4E5F60718293A4B5D /* SelfTest.swift */; };
 		022FCCE5AD888199968ECEA6 /* IncarnateEdgeApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = E21751960221F318122DB59F /* IncarnateEdgeApp.swift */; };
 		0E7864195215B176AE0A8277 /* libc++.tbd in Frameworks */ = {isa = PBXBuildFile; fileRef = B10D73DBE60830E450A3865D /* libc++.tbd */; };
@@ -26,6 +30,10 @@
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
+		97F23A5ECAC2E874CC72E8C1 /* DemoStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DemoStore.swift; sourceTree = "<group>"; };
+		B9E4C50350FF83F0DD37709D /* DemoCapture.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DemoCapture.swift; sourceTree = "<group>"; };
+		F7283D803B1D16C759AC168E /* DemoViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DemoViews.swift; sourceTree = "<group>"; };
+		47E48927C27D72D6139DAD9D /* DemoMomentView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DemoMomentView.swift; sourceTree = "<group>"; };
 		A1B2C3D4E5F60718293A4B5D /* SelfTest.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SelfTest.swift; sourceTree = "<group>"; };
 		3123085B3FBFAC93A0FCEE44 /* LlamaRuntime.xcframework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.xcframework; name = LlamaRuntime.xcframework; path = .local/LlamaRuntime.xcframework; sourceTree = "<group>"; };
 		624EFA0D6E2CB6B63563CB90 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
@@ -114,6 +122,10 @@
 				624EFA0D6E2CB6B63563CB90 /* Info.plist */,
 				9FD30C4F70C7867B1523579C /* Reasoning.swift */,
 				A1B2C3D4E5F60718293A4B5D /* SelfTest.swift */,
+				47E48927C27D72D6139DAD9D /* DemoMomentView.swift */,
+				F7283D803B1D16C759AC168E /* DemoViews.swift */,
+				B9E4C50350FF83F0DD37709D /* DemoCapture.swift */,
+				97F23A5ECAC2E874CC72E8C1 /* DemoStore.swift */,
 			);
 			path = App;
 			sourceTree = "<group>";
@@ -208,6 +220,10 @@
 				022FCCE5AD888199968ECEA6 /* IncarnateEdgeApp.swift in Sources */,
 				6DAF6B256190C8AEE7384CB4 /* Reasoning.swift in Sources */,
 				A1B2C3D4E5F60718293A4B5C /* SelfTest.swift in Sources */,
+				128DC90281503624E64183BE /* DemoMomentView.swift in Sources */,
+				2D9F9B7BE71D7646A72B6482 /* DemoViews.swift in Sources */,
+				007BA18F6D4CF18BCD6B632E /* DemoCapture.swift in Sources */,
+				83A72BE4FF7876A27BF9F725 /* DemoStore.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

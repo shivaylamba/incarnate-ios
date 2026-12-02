@@ -1,0 +1,414 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 77;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		022FCCE5AD888199968ECEA6 /* IncarnateEdgeApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = E21751960221F318122DB59F /* IncarnateEdgeApp.swift */; };
+		0E7864195215B176AE0A8277 /* libc++.tbd in Frameworks */ = {isa = PBXBuildFile; fileRef = B10D73DBE60830E450A3865D /* libc++.tbd */; };
+		6DAF6B256190C8AEE7384CB4 /* Reasoning.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9FD30C4F70C7867B1523579C /* Reasoning.swift */; };
+		85A8D5839B8C6503C4511A50 /* FluidAudio in Frameworks */ = {isa = PBXBuildFile; productRef = 4765D6F87C030BD55C5FAD6F /* FluidAudio */; };
+		8FF92305D01F26403C836057 /* AudioPipeline.swift in Sources */ = {isa = PBXBuildFile; fileRef = F9EEA45F9972F1E9891866BC /* AudioPipeline.swift */; };
+		9DF169CAF31A6FB2B27B7A98 /* AudioModels.sha256 in Resources */ = {isa = PBXBuildFile; fileRef = D295DD3A34AC71F52D4E5700 /* AudioModels.sha256 */; };
+		AB1EB99443D390BD80EDA836 /* LlamaRuntime.xcframework in Frameworks */ = {isa = PBXBuildFile; fileRef = 3123085B3FBFAC93A0FCEE44 /* LlamaRuntime.xcframework */; };
+		B21A1D8A288BFFE52521F4A6 /* ConversationCore in Frameworks */ = {isa = PBXBuildFile; productRef = 1D649777293D7C0C471A6B01 /* ConversationCore */; };
+		D25F430E3C44ECCF887ABFE2 /* Accelerate.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 88F3AD02839C5EAB2FE52978 /* Accelerate.framework */; };
+		EDDB178211F8F8C81242E044 /* Meeting.txt in Resources */ = {isa = PBXBuildFile; fileRef = 9E4BF7EE6735D45C4B008B2B /* Meeting.txt */; };
+		F6FFCC30458406BD745E6B8F /* TranscriptGold.json in Resources */ = {isa = PBXBuildFile; fileRef = 9ECDDF9008BC5C1D81B0ED5B /* TranscriptGold.json */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXFileReference section */
+		3123085B3FBFAC93A0FCEE44 /* LlamaRuntime.xcframework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.xcframework; name = LlamaRuntime.xcframework; path = .local/LlamaRuntime.xcframework; sourceTree = "<group>"; };
+		624EFA0D6E2CB6B63563CB90 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
+		817E8FE270260E26A9AB5D20 /* IncarnateEdge.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = IncarnateEdge.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		88F3AD02839C5EAB2FE52978 /* Accelerate.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = Accelerate.framework; path = System/Library/Frameworks/Accelerate.framework; sourceTree = SDKROOT; };
+		9E4BF7EE6735D45C4B008B2B /* Meeting.txt */ = {isa = PBXFileReference; lastKnownFileType = text; path = Meeting.txt; sourceTree = "<group>"; };
+		9ECDDF9008BC5C1D81B0ED5B /* TranscriptGold.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; path = TranscriptGold.json; sourceTree = "<group>"; };
+		9FD30C4F70C7867B1523579C /* Reasoning.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Reasoning.swift; sourceTree = "<group>"; };
+		B10D73DBE60830E450A3865D /* libc++.tbd */ = {isa = PBXFileReference; lastKnownFileType = "sourcecode.text-based-dylib-definition"; name = "libc++.tbd"; path = "usr/lib/libc++.tbd"; sourceTree = SDKROOT; };
+		BD6F169220489A77E56E00AF /* incarnate-edge-ios */ = {isa = PBXFileReference; lastKnownFileType = folder; name = "incarnate-edge-ios"; path = .; sourceTree = SOURCE_ROOT; };
+		D295DD3A34AC71F52D4E5700 /* AudioModels.sha256 */ = {isa = PBXFileReference; path = AudioModels.sha256; sourceTree = "<group>"; };
+		E21751960221F318122DB59F /* IncarnateEdgeApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = IncarnateEdgeApp.swift; sourceTree = "<group>"; };
+		F9EEA45F9972F1E9891866BC /* AudioPipeline.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AudioPipeline.swift; sourceTree = "<group>"; };
+/* End PBXFileReference section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		B89AE14E77CC3CAC5C19739A /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				B21A1D8A288BFFE52521F4A6 /* ConversationCore in Frameworks */,
+				85A8D5839B8C6503C4511A50 /* FluidAudio in Frameworks */,
+				AB1EB99443D390BD80EDA836 /* LlamaRuntime.xcframework in Frameworks */,
+				D25F430E3C44ECCF887ABFE2 /* Accelerate.framework in Frameworks */,
+				0E7864195215B176AE0A8277 /* libc++.tbd in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		420F2C58DD43D426F737E34C = {
+			isa = PBXGroup;
+			children = (
+				C9E05761A7B7DC3F466BAC4F /* App */,
+				C12F6C0653A01EAF192C0B74 /* Fixtures */,
+				FA7A3071FC947233F00F3E21 /* Packages */,
+				8275A8146DBA3CF5450A0792 /* Frameworks */,
+				67E6B27FD5EB048B7BFAC3D0 /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		67E6B27FD5EB048B7BFAC3D0 /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				817E8FE270260E26A9AB5D20 /* IncarnateEdge.app */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+		8275A8146DBA3CF5450A0792 /* Frameworks */ = {
+			isa = PBXGroup;
+			children = (
+				88F3AD02839C5EAB2FE52978 /* Accelerate.framework */,
+				B10D73DBE60830E450A3865D /* libc++.tbd */,
+				3123085B3FBFAC93A0FCEE44 /* LlamaRuntime.xcframework */,
+			);
+			name = Frameworks;
+			sourceTree = "<group>";
+		};
+		C12F6C0653A01EAF192C0B74 /* Fixtures */ = {
+			isa = PBXGroup;
+			children = (
+				D295DD3A34AC71F52D4E5700 /* AudioModels.sha256 */,
+				9E4BF7EE6735D45C4B008B2B /* Meeting.txt */,
+				9ECDDF9008BC5C1D81B0ED5B /* TranscriptGold.json */,
+			);
+			path = Fixtures;
+			sourceTree = "<group>";
+		};
+		C9E05761A7B7DC3F466BAC4F /* App */ = {
+			isa = PBXGroup;
+			children = (
+				F9EEA45F9972F1E9891866BC /* AudioPipeline.swift */,
+				E21751960221F318122DB59F /* IncarnateEdgeApp.swift */,
+				624EFA0D6E2CB6B63563CB90 /* Info.plist */,
+				9FD30C4F70C7867B1523579C /* Reasoning.swift */,
+			);
+			path = App;
+			sourceTree = "<group>";
+		};
+		FA7A3071FC947233F00F3E21 /* Packages */ = {
+			isa = PBXGroup;
+			children = (
+				BD6F169220489A77E56E00AF /* incarnate-edge-ios */,
+			);
+			name = Packages;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		A0F72B191A0B3A5E3CD7F608 /* IncarnateEdge */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 31DA388A2D214F383C8950C9 /* Build configuration list for PBXNativeTarget "IncarnateEdge" */;
+			buildPhases = (
+				A24F39A31DD9B7CFD20DE91B /* Sources */,
+				00CDDA93B718C80EFDE7CBA3 /* Resources */,
+				B89AE14E77CC3CAC5C19739A /* Frameworks */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = IncarnateEdge;
+			packageProductDependencies = (
+				1D649777293D7C0C471A6B01 /* ConversationCore */,
+				4765D6F87C030BD55C5FAD6F /* FluidAudio */,
+			);
+			productName = IncarnateEdge;
+			productReference = 817E8FE270260E26A9AB5D20 /* IncarnateEdge.app */;
+			productType = "com.apple.product-type.application";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		CBB8B6D4573552E0CA55FA23 /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = YES;
+				LastUpgradeCheck = 1600;
+				TargetAttributes = {
+				};
+			};
+			buildConfigurationList = 452F60174AAEEC39E7696A88 /* Build configuration list for PBXProject "IncarnateEdge" */;
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				Base,
+				en,
+			);
+			mainGroup = 420F2C58DD43D426F737E34C;
+			minimizedProjectReferenceProxies = 1;
+			packageReferences = (
+				E89118F15BCB333D8F73D5F7 /* XCRemoteSwiftPackageReference "FluidAudio" */,
+				BEC637BAFECB09A2E89C5574 /* XCLocalSwiftPackageReference "." */,
+			);
+			preferredProjectObjectVersion = 77;
+			productRefGroup = 67E6B27FD5EB048B7BFAC3D0 /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				A0F72B191A0B3A5E3CD7F608 /* IncarnateEdge */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		00CDDA93B718C80EFDE7CBA3 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				9DF169CAF31A6FB2B27B7A98 /* AudioModels.sha256 in Resources */,
+				EDDB178211F8F8C81242E044 /* Meeting.txt in Resources */,
+				F6FFCC30458406BD745E6B8F /* TranscriptGold.json in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		A24F39A31DD9B7CFD20DE91B /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				8FF92305D01F26403C836057 /* AudioPipeline.swift in Sources */,
+				022FCCE5AD888199968ECEA6 /* IncarnateEdgeApp.swift in Sources */,
+				6DAF6B256190C8AEE7384CB4 /* Reasoning.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin XCBuildConfiguration section */
+		0951FDE079C4F3D7FF346D8E /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++14";
+				CLANG_CXX_LIBRARY = "libc++";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_TESTABILITY = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu11;
+				GCC_DYNAMIC_NO_PIC = NO;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_OPTIMIZATION_LEVEL = 0;
+				GCC_PREPROCESSOR_DEFINITIONS = (
+					"$(inherited)",
+					"DEBUG=1",
+				);
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
+				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
+				MTL_FAST_MATH = YES;
+				ONLY_ACTIVE_ARCH = YES;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SWIFT_VERSION = 6.0;
+			};
+			name = Debug;
+		};
+		A7D353CEB5EBB559E6BD206A /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_IDENTITY = "iPhone Developer";
+				CURRENT_PROJECT_VERSION = 1;
+				FRAMEWORK_SEARCH_PATHS = (
+					"$(inherited)",
+					"\".local\"",
+				);
+				INFOPLIST_FILE = App/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				MARKETING_VERSION = 0.1;
+				PRODUCT_BUNDLE_IDENTIFIER = ai.incarnate.edge;
+				SDKROOT = iphoneos;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+		A8CCA445D157D3B2D8A501EB /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_IDENTITY = "iPhone Developer";
+				CURRENT_PROJECT_VERSION = 1;
+				FRAMEWORK_SEARCH_PATHS = (
+					"$(inherited)",
+					"\".local\"",
+				);
+				INFOPLIST_FILE = App/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				MARKETING_VERSION = 0.1;
+				PRODUCT_BUNDLE_IDENTIFIER = ai.incarnate.edge;
+				SDKROOT = iphoneos;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		AF25F3E344E0726F1906A6B7 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++14";
+				CLANG_CXX_LIBRARY = "libc++";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				ENABLE_NS_ASSERTIONS = NO;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu11;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
+				MTL_ENABLE_DEBUG_INFO = NO;
+				MTL_FAST_MATH = YES;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_OPTIMIZATION_LEVEL = "-O";
+				SWIFT_VERSION = 6.0;
+			};
+			name = Release;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		31DA388A2D214F383C8950C9 /* Build configuration list for PBXNativeTarget "IncarnateEdge" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				A8CCA445D157D3B2D8A501EB /* Debug */,
+				A7D353CEB5EBB559E6BD206A /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		452F60174AAEEC39E7696A88 /* Build configuration list for PBXProject "IncarnateEdge" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				0951FDE079C4F3D7FF346D8E /* Debug */,
+				AF25F3E344E0726F1906A6B7 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+/* End XCConfigurationList section */
+
+/* Begin XCLocalSwiftPackageReference section */
+		BEC637BAFECB09A2E89C5574 /* XCLocalSwiftPackageReference "." */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = .;
+		};
+/* End XCLocalSwiftPackageReference section */
+
+/* Begin XCRemoteSwiftPackageReference section */
+		E89118F15BCB333D8F73D5F7 /* XCRemoteSwiftPackageReference "FluidAudio" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/FluidInference/FluidAudio.git";
+			requirement = {
+				kind = revision;
+				revision = 915a392a3b214205fcf4860cc3608bde35891d03;
+			};
+		};
+/* End XCRemoteSwiftPackageReference section */
+
+/* Begin XCSwiftPackageProductDependency section */
+		1D649777293D7C0C471A6B01 /* ConversationCore */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = ConversationCore;
+		};
+		4765D6F87C030BD55C5FAD6F /* FluidAudio */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = E89118F15BCB333D8F73D5F7 /* XCRemoteSwiftPackageReference "FluidAudio" */;
+			productName = FluidAudio;
+		};
+/* End XCSwiftPackageProductDependency section */
+	};
+	rootObject = CBB8B6D4573552E0CA55FA23 /* Project object */;
+}

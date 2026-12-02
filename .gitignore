@@ -1,0 +1,11 @@
+.build/
+.local/
+DerivedData/
+*.xcuserstate
+xcuserdata/
+.DS_Store
+*.gguf
+*.mlmodelc/
+*.xcframework/
+*.wav
+*.m4a

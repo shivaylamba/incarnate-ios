@@ -1,0 +1,859 @@
+import AVFoundation
+import ConversationCore
+import CoreML
+import CryptoKit
+import Darwin
+@preconcurrency import FluidAudio
+import Foundation
+import Speech
+
+enum BatchSpeechProvider: String, CaseIterable, Codable, Identifiable, Sendable {
+    case parakeet = "Parakeet TDT v3"
+    case apple = "Apple SpeechTranscriber (en-US)"
+
+    var id: Self { self }
+}
+
+enum AppleSpeech {
+    private static let locale = Locale(identifier: "en-US")
+
+    private static func transcriber() async -> SpeechTranscriber {
+        let supported = await SpeechTranscriber.supportedLocale(equivalentTo: locale)
+        return SpeechTranscriber(locale: supported ?? locale, transcriptionOptions: [], reportingOptions: [],
+                                 attributeOptions: [.audioTimeRange, .transcriptionConfidence])
+    }
+
+    static func readiness(install: Bool) async throws -> String {
+        let transcriber = await transcriber()
+        let status = await AssetInventory.status(forModules: [transcriber])
+        if install, status != .installed {
+            do {
+                if let request = try await AssetInventory.assetInstallationRequest(supporting: [transcriber]) {
+                    try await request.downloadAndInstall()
+                }
+            } catch is CancellationError { throw CancellationError() }
+            catch {
+                throw ConversationError.unavailable("\(description(status)): \(systemError(error))")
+            }
+        }
+        return description(await AssetInventory.status(forModules: [transcriber]))
+    }
+
+    private static func description(_ status: AssetInventory.Status) -> String {
+        "SpeechTranscriber.isAvailable = \(SpeechTranscriber.isAvailable); en-US assets: \(status)"
+    }
+
+    static func systemError(_ error: Error) -> String {
+        let value = error as NSError
+        return "\(value.domain) Code \(value.code): \(value.localizedDescription)"
+    }
+
+    static func analyze(url: URL) async throws -> (results: [SpeechTranscriber.Result], setup: Double, inference: Double) {
+        let clock = ContinuousClock()
+        let start = clock.now
+        let transcriber = await transcriber()
+        let status = await AssetInventory.status(forModules: [transcriber])
+        guard SpeechTranscriber.isAvailable, status == .installed else {
+            throw ConversationError.unavailable(description(status) + ". Use Install Apple Speech Assets to request the locale.")
+        }
+        let file = try AVAudioFile(forReading: url)
+        let analyzer = SpeechAnalyzer(modules: [transcriber])
+        try await analyzer.prepareToAnalyze(in: file.processingFormat)
+        let setup = seconds(start.duration(to: clock.now))
+        let inference = clock.now
+        async let results: [SpeechTranscriber.Result] = {
+            var final: [SpeechTranscriber.Result] = []
+            for try await result in transcriber.results where result.isFinal { final.append(result) }
+            return final
+        }()
+        do {
+            if let end = try await analyzer.analyzeSequence(from: file) {
+                try await analyzer.finalizeAndFinish(through: end)
+            } else {
+                await analyzer.cancelAndFinishNow()
+            }
+            return (try await results, setup, seconds(inference.duration(to: clock.now)))
+        } catch {
+            await analyzer.cancelAndFinishNow()
+            throw error
+        }
+    }
+}
+
+struct AudioReport: Codable, Sendable {
+    let conversation: Conversation
+    let rawASR: String?
+    let behavior: BehaviorReport
+    let sampleRate: Double
+    let channelCount: Int
+    let modelRevision: String
+    let speechProvider: BatchSpeechProvider
+    let decodeSeconds: Double
+    let asrLoadSeconds: Double?
+    let asrSeconds: Double?
+    let diarizationLoadSeconds: Double?
+    let diarizationSeconds: Double?
+    let clusteringThreshold: Double
+    let expectedSpeakerCount: Int?
+    let wearerWindows: [WearerWindow]?
+    let metricsSeconds: Double
+    let endToEndSeconds: Double
+    let modelBytes: Int64
+    let peakProcessBytes: Int64?
+    let stageErrors: [String]
+}
+
+struct AudioAssets: Sendable {
+    let directory: URL
+    static let asrNames = ["Preprocessor", "Encoder", "Decoder", "JointDecision"]
+    static let diarizerNames = ["Segmentation", "Embedding", "FBank", "PldaRho"]
+    var asr: URL { directory.appending(path: "Parakeet") }
+    var diarizer: URL { directory.appending(path: "Diarizer") }
+    var asrReady: Bool { ready(asr, Self.asrNames, "parakeet_v3_vocab.json") }
+    var diarizerReady: Bool { ready(diarizer, Self.diarizerNames, "plda-parameters.json") }
+
+    func install(from source: URL, manifest: URL) throws {
+        let files = FileManager.default
+        let scoped = source.startAccessingSecurityScopedResource()
+        defer { if scoped { source.stopAccessingSecurityScopedResource() } }
+        let entries = try String(contentsOf: manifest, encoding: .utf8).split(whereSeparator: \.isNewline)
+        let parent = directory.deletingLastPathComponent()
+        try files.createDirectory(at: parent, withIntermediateDirectories: true,
+                                  attributes: [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication])
+        guard try parent.resourceValues(forKeys: [.volumeAvailableCapacityKey]).volumeAvailableCapacity ?? 0 >= 530_000_000 else {
+            throw ConversationError.invalid("Free at least 530 MB to install the audio models.")
+        }
+        var staging = parent.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+        defer { try? files.removeItem(at: staging) }
+        try files.createDirectory(at: staging, withIntermediateDirectories: false, attributes: nil)
+        var protection = URLResourceValues()
+        protection.isExcludedFromBackup = true
+        try staging.setResourceValues(protection)
+        for line in entries {
+            try Task.checkCancellation()
+            let fields = line.split(separator: " ", maxSplits: 1)
+            guard fields.count == 2 else { throw ConversationError.invalid("Invalid audio-model manifest.") }
+            let path = fields[1].trimmingCharacters(in: .whitespaces)
+            let input = source.appending(path: path)
+            let output = staging.appending(path: path)
+            guard try input.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true else {
+                throw ConversationError.invalid("The selected AudioModels folder is missing \(path).")
+            }
+            try files.createDirectory(at: output.deletingLastPathComponent(), withIntermediateDirectories: true, attributes: nil)
+            try files.copyItem(at: input, to: output)
+            let reader = try FileHandle(forReadingFrom: output)
+            defer { try? reader.close() }
+            var digest = SHA256()
+            while let bytes = try reader.read(upToCount: 1_048_576), !bytes.isEmpty {
+                try Task.checkCancellation()
+                digest.update(data: bytes)
+            }
+            guard digest.finalize().map({ String(format: "%02x", $0) }).joined() == fields[0] else {
+                throw ConversationError.invalid("Audio-model checksum differs for \(path).")
+            }
+        }
+        try Task.checkCancellation()
+        if files.fileExists(atPath: directory.path) { _ = try files.replaceItemAt(directory, withItemAt: staging) }
+        else { try files.moveItem(at: staging, to: directory) }
+    }
+
+    private func ready(_ url: URL, _ models: [String], _ metadata: String) -> Bool {
+        let files = FileManager.default
+        return models.allSatisfy {
+            let model = url.appending(path: "\($0).mlmodelc")
+            return ["coremldata.bin", "model.mil", "weights/weight.bin"].allSatisfy {
+                files.fileExists(atPath: model.appending(path: $0).path)
+            }
+        } && files.fileExists(atPath: url.appending(path: metadata).path)
+    }
+
+    func totalBytes() -> Int64 {
+        var bytes: Int64 = 0
+        if let contents = FileManager.default.enumerator(at: directory, includingPropertiesForKeys: [.fileSizeKey]) {
+            for case let file as URL in contents {
+                bytes += Int64((try? file.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0)
+            }
+        }
+        return bytes
+    }
+}
+
+private struct DecodedAudio {
+    static let rate = 16_000.0
+    static let limit = Int(rate * 600)
+    let samples: [Float]
+    let sampleRate: Double
+    let channelCount: Int
+
+    static func read(_ url: URL) throws -> Self {
+        let file: AVAudioFile
+        do { file = try AVAudioFile(forReading: url, commonFormat: .pcmFormatFloat32, interleaved: false) }
+        catch { throw ConversationError.invalid("Could not decode the audio. Choose a playable WAV or M4A file.") }
+        let input = file.processingFormat
+        guard input.sampleRate.isFinite, input.sampleRate > 0, file.length > 0,
+              Double(file.length) / input.sampleRate <= 600,
+              let source = AVAudioPCMBuffer(pcmFormat: input, frameCapacity: 8192) else {
+            throw ConversationError.invalid("Choose nonempty audio no longer than 10 minutes in WAV or M4A format.")
+        }
+        let frameLength = file.length
+        var samples: [Float] = []
+        samples.reserveCapacity(Int(Double(frameLength) / input.sampleRate * rate))
+        func append(_ buffer: AVAudioPCMBuffer) {
+            if let channel = buffer.floatChannelData?[0], buffer.frameLength > 0 {
+                samples.append(contentsOf: UnsafeBufferPointer(start: channel, count: Int(buffer.frameLength)))
+            }
+        }
+        if input.sampleRate == rate && input.channelCount == 1 {
+            while file.framePosition < frameLength {
+                try Task.checkCancellation()
+                try file.read(into: source, frameCount: AVAudioFrameCount(min(Int64(source.frameCapacity), frameLength - file.framePosition)))
+                guard source.frameLength > 0 else { throw ConversationError.invalid("Audio file ended before its reported duration.") }
+                append(source)
+            }
+            guard !samples.isEmpty, samples.allSatisfy(\.isFinite) else {
+                throw ConversationError.invalid("Decoded audio has no usable samples.")
+            }
+            return Self(samples: samples, sampleRate: input.sampleRate, channelCount: Int(input.channelCount))
+        }
+        guard let target = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: rate, channels: 1, interleaved: false),
+              let converter = AVAudioConverter(from: input, to: target),
+              let output = AVAudioPCMBuffer(pcmFormat: target, frameCapacity: 4096) else {
+            throw ConversationError.invalid("Could not initialize mono 16 kHz audio conversion.")
+        }
+        var finished = false
+        var readError: Error?
+        while !finished {
+            try Task.checkCancellation()
+            var error: NSError?
+            let status = converter.convert(to: output, error: &error) { count, next in
+                do {
+                    let remaining = frameLength - file.framePosition
+                    guard remaining > 0 else {
+                        next.pointee = .endOfStream
+                        return nil
+                    }
+                    try file.read(into: source, frameCount: AVAudioFrameCount(min(Int64(min(count, source.frameCapacity)), remaining)))
+                    next.pointee = source.frameLength == 0 ? .endOfStream : .haveData
+                    return source.frameLength == 0 ? nil : source
+                } catch {
+                    readError = error
+                    next.pointee = .endOfStream
+                    return nil
+                }
+            }
+            if let readError { throw ConversationError.invalid("Reading source audio failed: \(readError.localizedDescription)") }
+            if let error { throw ConversationError.invalid("Resampling audio failed (\(error.domain) \(error.code)).") }
+            append(output)
+            guard samples.count <= limit else { throw ConversationError.invalid("Decoded audio exceeded the 10-minute limit.") }
+            switch status {
+            case .endOfStream: finished = true
+            case .haveData: break
+            case .inputRanDry, .error: throw ConversationError.invalid("Audio conversion did not finish.")
+            @unknown default: throw ConversationError.invalid("Unsupported audio converter state.")
+            }
+        }
+        guard !samples.isEmpty, samples.allSatisfy(\.isFinite) else {
+            throw ConversationError.invalid("Decoded audio has no usable samples.")
+        }
+        return Self(samples: samples, sampleRate: input.sampleRate, channelCount: Int(input.channelCount))
+    }
+}
+
+struct ReplayUpdate: Sendable {
+    var text = ""
+    var gaps: [MillisecondSpan] = []
+    var deliveredMs = 0
+    var lastLatencyMs: Int?
+}
+
+enum ReplaySpeakerUpdate: Sendable {
+    case window(MillisecondSpan, intervals: [SpeakerInterval], latencyMs: Int)
+    case unavailable(String)
+}
+
+enum AudioPipeline {
+    static let revision = "FluidAudio v0.9.1 (915a392) · Parakeet TDT v3 (7dd20fe) · Community-1 VBx (7eab74f) · CPU"
+
+    private struct StreamTranscriber {
+        let manager: AsrManager
+        let clock = ContinuousClock()
+        let epoch = ContinuousClock.now
+        var state = ReplayUpdate()
+        var block: [Float] = []
+        var blockEndMs = 0
+
+        var elapsedMs: Int { Int(seconds(epoch.duration(to: clock.now)) * 1_000) }
+
+        mutating func accept(_ samples: ArraySlice<Float>, endMs: Int) async throws {
+            block.append(contentsOf: samples)
+            blockEndMs = endMs
+            state.deliveredMs = endMs
+            if block.count >= 48_000 { try await flush() }
+        }
+
+        mutating func gap(from startMs: Int, to endMs: Int) async throws {
+            try await flush()
+            if let gap = MillisecondSpan(startMs, endMs) {
+                state.gaps = MillisecondSpan.union(state.gaps + [gap])
+            }
+            state.deliveredMs = endMs
+        }
+
+        mutating func flush() async throws {
+            guard !block.isEmpty else { return }
+            try Task.checkCancellation()
+            if block.count >= 8_000 {
+                let result = try await manager.transcribe(block)
+                try Task.checkCancellation()
+                if !result.text.isEmpty {
+                    state.text += (state.text.isEmpty ? "" : " ") + result.text
+                    state.lastLatencyMs = max(0, elapsedMs - blockEndMs)
+                }
+            } else if let gap = MillisecondSpan(blockEndMs - block.count / 16, blockEndMs) {
+                state.gaps = MillisecondSpan.union(state.gaps + [gap])
+            }
+            block.removeAll(keepingCapacity: true)
+        }
+    }
+
+    static func replay(url: URL, assets: AudioAssets, clusteringThreshold: Double,
+                       started: @Sendable () async -> Void, update: @Sendable (ReplayUpdate) async -> Void,
+                       speakers: @Sendable (ReplaySpeakerUpdate) async -> Void) async throws {
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+        let samples = try DecodedAudio.read(url).samples
+        let manager = AsrManager()
+        try await manager.initialize(models: asrModels(assets.asr))
+        defer { manager.cleanup() }
+        try Task.checkCancellation()
+        await started()
+        var stream = StreamTranscriber(manager: manager)
+        let epoch = stream.epoch
+        async let diarization: Void = replaySpeakers(samples, assets: assets, clusteringThreshold: clusteringThreshold,
+                                                     epoch: epoch, publish: speakers)
+        let frameSize = ReplayCadence.frameMs * 16
+        for start in stride(from: 0, to: samples.count, by: frameSize) {
+            try Task.checkCancellation()
+            let end = min(start + frameSize, samples.count)
+            let endMs = (end + 15) / 16
+            try await stream.clock.sleep(until: stream.epoch.advanced(by: .milliseconds(endMs)))
+            if ReplayCadence.dropped(elapsedMs: stream.elapsedMs, availableAtMs: endMs) {
+                try await stream.gap(from: start / 16, to: endMs)
+            } else {
+                try await stream.accept(samples[start..<end], endMs: endMs)
+            }
+            if end == samples.count { try await stream.flush() }
+            if endMs.isMultiple(of: 500) || end == samples.count { await update(stream.state) }
+        }
+        await diarization
+        try Task.checkCancellation()
+    }
+
+    private static func replaySpeakers(_ samples: [Float], assets: AudioAssets, clusteringThreshold: Double,
+                                       epoch: ContinuousClock.Instant,
+                                       publish: @Sendable (ReplaySpeakerUpdate) async -> Void) async {
+        let durationMs = (samples.count + 15) / 16
+        guard durationMs >= ReplayCadence.minimumSpeakerWindowMs else {
+            await publish(.unavailable("Replay needs at least three seconds for a speaker window."))
+            return
+        }
+        do {
+            var config = OfflineDiarizerConfig.default
+            config.clustering.threshold = clusteringThreshold
+            let manager = OfflineDiarizerManager(config: config)
+            manager.initialize(models: try diarizerModels(assets.diarizer))
+            let clock = ContinuousClock()
+            func elapsedMs() -> Int { Int(seconds(epoch.duration(to: clock.now)) * 1_000) }
+            var tracker = ReplaySpeakerTracker()
+            var next = min(ReplayCadence.speakerWindowMs, durationMs)
+            while !Task.isCancelled {
+                try await clock.sleep(until: epoch.advanced(by: .milliseconds(next)))
+                guard let window = ReplayCadence.speakerWindow(durationMs: durationMs, scheduledEndMs: next,
+                                                               elapsedMs: elapsedMs()) else { continue }
+                let start = window.startMs * 16
+                let end = min(samples.count, window.endMs * 16)
+                let result = try await manager.process(audio: Array(samples[start..<end]))
+                try Task.checkCancellation()
+                let intervals = speakerIntervals(result, duration: window.length, canonicalLabels: false)
+                let embeddings = result.speakerDatabase?.mapValues { $0.map(Double.init) } ?? [:]
+                let tracked = tracker.map(window: window, intervals: intervals, embeddings: embeddings)
+                await publish(.window(window, intervals: tracked,
+                                      latencyMs: max(0, elapsedMs() - window.endMs)))
+                if window.endMs == durationMs { break }
+                next = min(durationMs, window.endMs + ReplayCadence.speakerHopMs)
+            }
+        } catch is CancellationError {
+            return
+        } catch {
+            if !Task.isCancelled { await publish(.unavailable(error.localizedDescription)) }
+        }
+    }
+
+    private struct InputFrame: Sendable {
+        let sampleTime: AVAudioFramePosition
+        let samples: [Float]
+    }
+
+    static func microphone(assets: AudioAssets, started: @Sendable () async -> Void,
+                           update: @Sendable (ReplayUpdate) async -> Void) async throws {
+        guard await AVAudioApplication.requestRecordPermission() else {
+            throw ConversationError.unavailable("Microphone access is off. Allow it in iOS Settings to record.")
+        }
+        try Task.checkCancellation()
+        let manager = AsrManager()
+        try await manager.initialize(models: asrModels(assets.asr))
+        defer { manager.cleanup() }
+        try Task.checkCancellation()
+
+        let session = AVAudioSession.sharedInstance()
+        try session.setCategory(.record, mode: .measurement)
+        try session.setActive(true)
+        defer { try? session.setActive(false, options: .notifyOthersOnDeactivation) }
+        let engine = AVAudioEngine()
+        let input = engine.inputNode
+        let format = input.outputFormat(forBus: 0)
+        guard format.sampleRate.isFinite, format.sampleRate > 0, format.channelCount > 0,
+              format.commonFormat == .pcmFormatFloat32, !format.isInterleaved else {
+            throw ConversationError.unavailable("No supported microphone input is available.")
+        }
+        let inputRate = format.sampleRate
+        guard let mono = AVAudioFormat(standardFormatWithSampleRate: inputRate, channels: 1),
+              let output = AVAudioFormat(standardFormatWithSampleRate: DecodedAudio.rate, channels: 1),
+              let converter = AVAudioConverter(from: mono, to: output) else {
+            throw ConversationError.unavailable("Could not configure microphone resampling.")
+        }
+        let (frames, continuation) = AsyncThrowingStream<InputFrame, Error>.makeStream(bufferingPolicy: .bufferingNewest(8))
+        let notifications = NotificationCenter.default
+        let interruption = notifications.addObserver(forName: AVAudioSession.interruptionNotification, object: session, queue: nil) { note in
+            if note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt == AVAudioSession.InterruptionType.began.rawValue {
+                continuation.finish(throwing: ConversationError.unavailable("Microphone capture was interrupted. Start again to resume."))
+            }
+        }
+        let routeChange = notifications.addObserver(forName: .AVAudioEngineConfigurationChange, object: engine, queue: nil) { _ in
+            continuation.finish(throwing: ConversationError.unavailable("Microphone configuration changed. Start again to resume."))
+        }
+        defer {
+            notifications.removeObserver(interruption)
+            notifications.removeObserver(routeChange)
+            continuation.finish()
+        }
+        input.installTap(onBus: 0, bufferSize: AVAudioFrameCount(inputRate / 10), format: format) { buffer, when in
+            guard when.isSampleTimeValid, buffer.frameLength > 0, let channel = buffer.floatChannelData?[0] else { return }
+            let samples = Array(UnsafeBufferPointer(start: channel, count: Int(buffer.frameLength)))
+            continuation.yield(InputFrame(sampleTime: when.sampleTime, samples: samples))
+        }
+        defer { input.removeTap(onBus: 0); engine.stop() }
+        var stream = StreamTranscriber(manager: manager)
+        try engine.start()
+        await started()
+
+        var origin: AVAudioFramePosition?
+        var previousEnd: AVAudioFramePosition?
+        func milliseconds(_ sample: AVAudioFramePosition, origin: AVAudioFramePosition) -> Int {
+            Int((Double(sample - origin) * 1_000 / inputRate).rounded())
+        }
+        for try await frame in frames {
+            try Task.checkCancellation()
+            let start = origin ?? frame.sampleTime
+            origin = start
+            if let previousEnd, frame.sampleTime != previousEnd {
+                guard frame.sampleTime > previousEnd else {
+                    throw ConversationError.unavailable("Microphone timing reset. Start again to resume.")
+                }
+                try await stream.gap(from: milliseconds(previousEnd, origin: start),
+                                     to: milliseconds(frame.sampleTime, origin: start))
+                converter.reset()
+            }
+            let end = frame.sampleTime + Int64(frame.samples.count)
+            previousEnd = end
+            let endMs = milliseconds(end, origin: start)
+            let samples = try resample(frame.samples, using: converter)
+            try await stream.accept(samples[...], endMs: endMs)
+            await update(stream.state)
+            if endMs >= 600_000 { break }
+        }
+        try Task.checkCancellation()
+        try await stream.flush()
+        await update(stream.state)
+    }
+
+    private static func resample(_ samples: [Float], using converter: AVAudioConverter) throws -> [Float] {
+        let count = AVAudioFrameCount(samples.count)
+        let outputCount = AVAudioFrameCount(ceil(Double(count) * converter.outputFormat.sampleRate / converter.inputFormat.sampleRate))
+        guard let input = AVAudioPCMBuffer(pcmFormat: converter.inputFormat, frameCapacity: count),
+              let output = AVAudioPCMBuffer(pcmFormat: converter.outputFormat, frameCapacity: outputCount + 64),
+              let destination = input.floatChannelData?[0] else {
+            throw ConversationError.invalid("Could not allocate microphone conversion buffers.")
+        }
+        samples.withUnsafeBufferPointer { source in
+            if let address = source.baseAddress { destination.update(from: address, count: samples.count) }
+        }
+        input.frameLength = count
+        var fed = false
+        var error: NSError?
+        let status = converter.convert(to: output, error: &error) { _, next in
+            if fed { next.pointee = .noDataNow; return nil }
+            fed = true
+            next.pointee = .haveData
+            return input
+        }
+        guard status != .error, let channel = output.floatChannelData?[0] else {
+            throw ConversationError.invalid("Microphone resampling failed: \(error?.localizedDescription ?? "no PCM output").")
+        }
+        return Array(UnsafeBufferPointer(start: channel, count: Int(output.frameLength)))
+    }
+
+    static func run(url: URL, assets: AudioAssets, synthetic: Bool, clusteringThreshold: Double, expectedSpeakerCount: Int?,
+                    wearerTemplate: [Double]?, speechProvider: BatchSpeechProvider,
+                    progress: @Sendable (String) async -> Void) async throws -> AudioReport {
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+        let clock = ContinuousClock()
+        let began = clock.now
+        let audio = try DecodedAudio.read(url)
+        let decode = seconds(began.duration(to: clock.now))
+        let duration = Int((Double(audio.samples.count) * 1_000 / DecodedAudio.rate).rounded())
+        var output: ASRResult?
+        var appleOutput: [SpeechTranscriber.Result]?
+        var intervals: [SpeakerInterval] = []
+        var wearerWindows: [WearerWindow]?
+        var asrLoad: Double?, asr: Double?, diarizationLoad: Double?, diarization: Double?
+        var failures: [String] = []
+        if speechProvider == .apple {
+            do {
+                await progress("Running on-device Apple Speech")
+                let result = try await AppleSpeech.analyze(url: url)
+                appleOutput = result.results
+                asrLoad = result.setup; asr = result.inference
+            } catch is CancellationError { throw CancellationError() }
+            catch {
+                let detail = (error as? ConversationError)?.localizedDescription ?? AppleSpeech.systemError(error)
+                failures.append("Apple Speech: \(detail)")
+            }
+        } else if assets.asrReady {
+            do {
+                await progress("Loading Parakeet speech model")
+                let start = clock.now
+                let manager = AsrManager()
+                try await manager.initialize(models: asrModels(assets.asr))
+                defer { manager.cleanup() }
+                asrLoad = seconds(start.duration(to: clock.now))
+                try Task.checkCancellation()
+                await progress("Transcribing locally")
+                let inference = clock.now
+                output = try await manager.transcribe(audio.samples)
+                asr = seconds(inference.duration(to: clock.now))
+            } catch is CancellationError { throw CancellationError() }
+            catch { failures.append("ASR: \(error.localizedDescription)") }
+        } else {
+            failures.append("ASR: install the pinned Parakeet files in Settings.")
+        }
+        try Task.checkCancellation()
+        if assets.diarizerReady {
+            do {
+                await progress("Loading speaker models")
+                let start = clock.now
+                var config = OfflineDiarizerConfig.default
+                config.clustering.threshold = clusteringThreshold
+                let tryIsolatedTurns = expectedSpeakerCount.map { (2...6).contains($0) } ?? false
+                config.clustering.numSpeakers = tryIsolatedTurns ? nil : expectedSpeakerCount
+                let manager = OfflineDiarizerManager(config: config)
+                let models = try diarizerModels(assets.diarizer)
+                manager.initialize(models: models)
+                diarizationLoad = seconds(start.duration(to: clock.now))
+                try Task.checkCancellation()
+                await progress("Clustering anonymous speakers")
+                let inference = clock.now
+                let result = try await manager.process(audio: audio.samples)
+                intervals = speakerIntervals(result, duration: duration)
+                let extractor = SpeakerVector(fbank: models.fbankModel, embedding: models.embeddingModel)
+                let tryAutomaticTurns = expectedSpeakerCount == nil && Set(intervals.map(\.speakerId)).count == 1
+                if tryIsolatedTurns || tryAutomaticTurns {
+                    var refined: [SpeakerInterval]?
+                    do {
+                        refined = try refineSpeakerTurns(audio.samples, intervals: intervals, extractor: extractor,
+                                                         expectedSpeakers: expectedSpeakerCount)
+                    } catch is CancellationError { throw CancellationError() }
+                    catch { failures.append("Speaker turn clustering: \(error.localizedDescription)") }
+                    if let refined {
+                        intervals = refined
+                    } else if let expectedSpeakerCount {
+                        config.clustering.numSpeakers = expectedSpeakerCount
+                        let fallback = OfflineDiarizerManager(config: config)
+                        fallback.initialize(models: models)
+                        do {
+                            let result = try await fallback.process(audio: audio.samples)
+                            intervals = speakerIntervals(result, duration: duration)
+                        } catch is CancellationError { throw CancellationError() }
+                        catch { failures.append("Supplied speaker count: \(error.localizedDescription)") }
+                    }
+                }
+                diarization = seconds(inference.duration(to: clock.now))
+                if let wearerTemplate {
+                    do {
+                        await progress("Comparing eligible speech with local enrollment")
+                        wearerWindows = try wearerMatches(audio.samples, intervals: intervals, extractor: extractor,
+                                                         template: wearerTemplate)
+                    } catch is CancellationError { throw CancellationError() }
+                    catch { failures.append("Wearer matching: \(error.localizedDescription)") }
+                }
+            } catch is CancellationError { throw CancellationError() }
+            catch { failures.append("Diarization: \(error.localizedDescription)") }
+        } else {
+            failures.append("Diarization: install the pinned speaker models in Settings.")
+        }
+        try Task.checkCancellation()
+        await progress("Aligning words and measuring behavior")
+        let metricStart = clock.now
+        let timeline = SpeakerTimeline(intervals)
+        let appleSegments = appleOutput.map { segments($0, duration: duration, timeline: timeline) }
+        let conversation = Conversation(source: synthetic ? "synthetic_batch_audio" : "audio_file",
+            segments: appleSegments ?? output.map { segments($0, duration: duration, timeline: timeline) } ?? [],
+            speakerIntervals: intervals, durationMs: duration, hasAudio: true, hasOverlapCoverage: diarization != nil)
+        let behavior = BehaviorAnalysis.analyze(conversation, samples16k: audio.samples)
+        let metricSeconds = seconds(metricStart.duration(to: clock.now))
+        var usage = rusage()
+        let peak = getrusage(RUSAGE_SELF, &usage) == 0 ? Int64(usage.ru_maxrss) : nil
+        return AudioReport(conversation: conversation, rawASR: appleOutput.map {
+            $0.map { String($0.text.characters) }.joined(separator: " ")
+        } ?? output?.text, behavior: behavior,
+            sampleRate: audio.sampleRate, channelCount: audio.channelCount,
+            modelRevision: speechProvider == .apple ? "Apple system Speech · Community-1 VBx (7eab74f)" : revision,
+            speechProvider: speechProvider,
+            decodeSeconds: decode, asrLoadSeconds: asrLoad, asrSeconds: asr,
+            diarizationLoadSeconds: diarizationLoad, diarizationSeconds: diarization, clusteringThreshold: clusteringThreshold,
+            expectedSpeakerCount: expectedSpeakerCount,
+            wearerWindows: wearerWindows,
+            metricsSeconds: metricSeconds, endToEndSeconds: seconds(began.duration(to: clock.now)),
+            modelBytes: assets.totalBytes(), peakProcessBytes: peak, stageErrors: failures)
+    }
+
+    private static func segments(_ output: [SpeechTranscriber.Result], duration: Int, timeline: SpeakerTimeline) -> [Segment] {
+        var segments: [Segment] = []
+        for result in output {
+            for run in result.text.runs {
+                let text = String(result.text[run.range].characters).trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !text.isEmpty else { continue }
+                let span = run.audioTimeRange.flatMap { clip($0.start.seconds, $0.end.seconds, duration) }
+                let label = span.map { timeline.attribution(to: $0) } ?? (nil, "word_timing_unavailable")
+                let words = BehaviorAnalysis.words(text).count == 1
+                    ? [Word(text: text, startMs: span?.startMs, endMs: span?.endMs,
+                            confidence: run.transcriptionConfidence.map(Float.init))] : []
+                var segment = Segment(id: String(format: "s%03d", segments.count + 1), speakerId: label.0,
+                                      startMs: span?.startMs, endMs: span?.endMs, rawText: text,
+                                      words: words, timestampProvenance: "apple_speech")
+                segment.qualityFlags = label.1.map { [$0] }
+                segments.append(segment)
+            }
+        }
+        return segments
+    }
+
+    static func enrollWearer(url: URL, assets: AudioAssets) async throws -> [Double] {
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+        let samples = try DecodedAudio.read(url).samples
+        guard (240_000...480_000).contains(samples.count) else {
+            throw ConversationError.invalid("Choose 15–30 seconds of clean, single-speaker enrollment audio.")
+        }
+        let config = MLModelConfiguration()
+        config.computeUnits = .cpuOnly
+        let extractor = try SpeakerVector(fbank: model("FBank", at: assets.diarizer, configuration: config),
+                                          embedding: model("Embedding", at: assets.diarizer, configuration: config))
+        let vectors = try stride(from: 0, to: samples.count, by: 64_000).compactMap { start in
+            try extractor.vector(samples[start..<min(start + 64_000, samples.count)])
+        }
+        guard let template = WearerMatch.template(vectors) else {
+            throw ConversationError.invalid("Enrollment needs at least three usable speech windows.")
+        }
+        return template
+    }
+
+    private static func speakerIntervals(_ result: DiarizationResult, duration: Int,
+                                         canonicalLabels: Bool = true) -> [SpeakerInterval] {
+        let sorted = result.segments.sorted { $0.startTimeSeconds < $1.startTimeSeconds }
+        var labels: [String: String] = [:]
+        return sorted.compactMap { activity in
+            guard let span = clip(Double(activity.startTimeSeconds), Double(activity.endTimeSeconds), duration) else { return nil }
+            let speaker = canonicalLabels ? labels[activity.speakerId] ?? "S\(labels.count + 1)" : activity.speakerId
+            labels[activity.speakerId] = speaker
+            return SpeakerInterval(speakerId: speaker, startMs: span.startMs, endMs: span.endMs,
+                                   timestampProvenance: "diarization")
+        }
+    }
+
+    private static func refineSpeakerTurns(_ samples: [Float], intervals: [SpeakerInterval], extractor: SpeakerVector,
+                                           expectedSpeakers: Int?) throws -> [SpeakerInterval]? {
+        let timeline = SpeakerTimeline(intervals)
+        guard timeline.overlap().isEmpty else { return nil }
+        let turns = MillisecondSpan.union(timeline.speakers.values.flatMap { $0 })
+        guard ((expectedSpeakers ?? 2) * 2...SpeakerTurnClustering.maximumTurns).contains(turns.count),
+              turns.allSatisfy({ (1_500...10_000).contains($0.length) }) else { return nil }
+        var vectors: [[Double]] = []
+        for turn in turns {
+            let lower = min(samples.count, turn.startMs * 16), upper = min(samples.count, turn.endMs * 16)
+            guard let vector = try extractor.vector(samples[lower..<upper]) else { return nil }
+            vectors.append(vector)
+        }
+        guard let labels = SpeakerTurnClustering.labels(vectors: vectors, expectedSpeakers: expectedSpeakers) else { return nil }
+        return zip(turns, labels).map { turn, label in
+            SpeakerInterval(speakerId: "S\(label)", startMs: turn.startMs, endMs: turn.endMs,
+                            timestampProvenance: "diarization_turn_clustering")
+        }
+    }
+
+    private static func wearerMatches(_ samples: [Float], intervals: [SpeakerInterval],
+                                      extractor: SpeakerVector, template: [Double]) throws -> [WearerWindow] {
+        let timeline = SpeakerTimeline(intervals)
+        return try MillisecondSpan.union(timeline.speakers.values.flatMap { $0 }).flatMap { span in
+            try stride(from: span.startMs, to: span.endMs, by: WearerMatch.minimumWindowMs).map { start in
+                let end = min(span.endMs, start + WearerMatch.minimumWindowMs)
+                let region = MillisecondSpan(start, end)!
+                let active = timeline.speakers.values.map { spans in
+                    spans.compactMap { $0.intersection(region)?.length }.reduce(0, +)
+                }.filter { $0 > 0 }
+                let clear = active == [region.length]
+                let lower = min(samples.count, start * 16), upper = min(samples.count, end * 16)
+                let vector = clear && region.length >= WearerMatch.minimumWindowMs
+                    ? try extractor.vector(samples[lower..<upper]) : nil
+                return WearerWindow(startMs: start, endMs: end,
+                                    decision: WearerMatch.decide(vector, template: template,
+                                                                 durationMs: region.length, overlap: !clear))
+            }
+        }
+    }
+
+    private struct SpeakerVector {
+        let fbank: MLModel
+        let embedding: MLModel
+
+        func vector(_ samples: ArraySlice<Float>) throws -> [Double]? {
+            try Task.checkCancellation()
+            guard (24_000...160_000).contains(samples.count) else { return nil }
+            let audio = try MLMultiArray(shape: [1, 1, 160_000], dataType: .float32)
+            let weights = try MLMultiArray(shape: [1, 589], dataType: .float32)
+            let waveform = audio.dataPointer.assumingMemoryBound(to: Float.self)
+            let mask = weights.dataPointer.assumingMemoryBound(to: Float.self)
+            for index in 0..<audio.count { waveform[index] = 0 }
+            for (index, value) in samples.enumerated() { waveform[index] = value }
+            var activeFrames = 0
+            for frame in 0..<weights.count {
+                let midpoint = (frame * 160_000 + 80_000) / weights.count
+                let low = max(0, midpoint - 160), high = min(samples.count, midpoint + 160)
+                let active = high > low && (low..<high).reduce(Float(0)) {
+                    $0 + waveform[$1] * waveform[$1]
+                } > Float(high - low) * 0.0001
+                mask[frame] = active ? 1 : 0
+                if active { activeFrames += 1 }
+            }
+            guard activeFrames >= 52 else { return nil }
+            let fbankInput = try MLDictionaryFeatureProvider(dictionary: ["audio": audio])
+            guard let features = try fbank.prediction(from: fbankInput)
+                .featureValue(for: "fbank_features")?.multiArrayValue else {
+                throw ConversationError.invalid("Missing speaker filter-bank features.")
+            }
+            let input = try MLDictionaryFeatureProvider(dictionary: ["fbank_features": features, "weights": weights])
+            guard let output = try embedding.prediction(from: input).featureValue(for: "embedding")?.multiArrayValue,
+                  output.count == 256 else {
+                throw ConversationError.invalid("Missing speaker embedding.")
+            }
+            return (0..<output.count).map { output[$0].doubleValue }
+        }
+    }
+
+    private static func model(_ name: String, at directory: URL, configuration: MLModelConfiguration) throws -> MLModel {
+        try MLModel(contentsOf: directory.appending(path: "\(name).mlmodelc"), configuration: configuration)
+    }
+
+    private static func asrModels(_ directory: URL) throws -> AsrModels {
+        let configuration = MLModelConfiguration()
+        configuration.computeUnits = .cpuOnly
+        let data = try Data(contentsOf: directory.appending(path: "parakeet_v3_vocab.json"))
+        let vocab = try JSONDecoder().decode([String: String].self, from: data)
+        var vocabulary: [Int: String] = [:]
+        for (key, text) in vocab { if let id = Int(key) { vocabulary[id] = text } }
+        guard !vocabulary.isEmpty else { throw ConversationError.invalid("Parakeet vocabulary is empty.") }
+        return try AsrModels(encoder: model("Encoder", at: directory, configuration: configuration),
+            preprocessor: model("Preprocessor", at: directory, configuration: configuration),
+            decoder: model("Decoder", at: directory, configuration: configuration),
+            joint: model("JointDecision", at: directory, configuration: configuration), configuration: configuration,
+            vocabulary: vocabulary, version: .v3)
+    }
+
+    private static func diarizerModels(_ directory: URL) throws -> OfflineDiarizerModels {
+        let configuration = MLModelConfiguration()
+        configuration.computeUnits = .cpuOnly
+        struct Parameters: Decodable {
+            struct Tensor: Decodable { let data_base64: String }
+            let tensors: [String: Tensor]
+        }
+        let params = try JSONDecoder().decode(Parameters.self,
+            from: Data(contentsOf: directory.appending(path: "plda-parameters.json")))
+        guard let string = params.tensors["psi"]?.data_base64, let psi = Data(base64Encoded: string),
+              !psi.isEmpty, psi.count.isMultiple(of: MemoryLayout<Float>.size) else {
+            throw ConversationError.invalid("Invalid PLDA parameters.")
+        }
+        let floats: [Double] = psi.withUnsafeBytes { bytes in
+            stride(from: 0, to: bytes.count, by: 4).map { offset in
+                Double(Float(bitPattern: UInt32(littleEndian: bytes.loadUnaligned(fromByteOffset: offset, as: UInt32.self))))
+            }
+        }
+        guard floats.allSatisfy(\.isFinite) else { throw ConversationError.invalid("Invalid PLDA values.") }
+        return try OfflineDiarizerModels(segmentationModel: model("Segmentation", at: directory, configuration: configuration),
+            fbankModel: model("FBank", at: directory, configuration: configuration),
+            embeddingModel: model("Embedding", at: directory, configuration: configuration),
+            pldaRhoModel: model("PldaRho", at: directory, configuration: configuration), pldaPsi: floats, compilationDuration: 0)
+    }
+
+    private static func clip(_ start: Double, _ end: Double, _ duration: Int) -> MillisecondSpan? {
+        guard start.isFinite, end.isFinite, start < Double(duration) / 1_000, end > 0 else { return nil }
+        return MillisecondSpan(Int((max(0, start) * 1_000).rounded()),
+                               Int((min(Double(duration) / 1_000, end) * 1_000).rounded()))
+    }
+
+    private static func segments(_ output: ASRResult, duration: Int, timeline: SpeakerTimeline) -> [Segment] {
+        var pieces: [(text: String, span: MillisecondSpan?, confidence: Float?)] = []
+        for token in output.tokenTimings ?? [] {
+            let text = token.token.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !text.isEmpty, !["<blank>", "<pad>", "<s>", "</s>"].contains(text) else { continue }
+            let span = clip(token.startTime, token.endTime, duration)
+            let confidence = token.confidence.isFinite ? token.confidence : nil
+            if token.token.first?.isWhitespace == true || pieces.isEmpty {
+                pieces.append((text, span, confidence))
+            } else {
+                let last = pieces.removeLast()
+                let combinedSpan = last.span.flatMap { left in
+                    span.flatMap { MillisecondSpan(min(left.startMs, $0.startMs), max(left.endMs, $0.endMs)) }
+                }
+                pieces.append((last.text + text, combinedSpan, last.confidence.flatMap { value in confidence.map { min(value, $0) } }))
+            }
+        }
+        if pieces.isEmpty {
+            return output.text.isEmpty ? [] : [Segment(id: "s001", rawText: output.text, timestampProvenance: "asr")]
+        }
+        var segments: [Segment] = []
+        var words: [Word] = []
+        var current: (String?, String?) = (nil, nil)
+        func flush() {
+            guard !words.isEmpty else { return }
+            let allTimed = words.allSatisfy { $0.startMs != nil && $0.endMs != nil }
+            var segment = Segment(id: String(format: "s%03d", segments.count + 1), speakerId: current.0,
+                startMs: allTimed ? words.compactMap(\.startMs).min() : nil,
+                endMs: allTimed ? words.compactMap(\.endMs).max() : nil,
+                rawText: words.map(\.text).joined(separator: " "), words: words,
+                timestampProvenance: "asr")
+            segment.qualityFlags = [current.1, "token_to_word_grouping"].compactMap { $0 }
+            segments.append(segment)
+            words = []
+        }
+        for piece in pieces {
+            let label = piece.span.map { timeline.attribution(to: $0) } ?? (nil, "word_timing_unavailable")
+            let gap = piece.span.flatMap { next in words.last?.endMs.map { next.startMs - $0 } } ?? 0
+            if label != current || gap > 850 || words.count >= 24 { flush(); current = label }
+            words.append(Word(text: piece.text, startMs: piece.span?.startMs, endMs: piece.span?.endMs,
+                              confidence: piece.confidence))
+        }
+        flush()
+        return segments
+    }
+}

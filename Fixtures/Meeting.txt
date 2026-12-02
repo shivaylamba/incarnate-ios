@@ -1,0 +1,4 @@
+A: Our objective is to ship the pilot this month.
+B: We decided to use the blue prototype.
+A: I will send the report Friday.
+B: What is our pilot budget?

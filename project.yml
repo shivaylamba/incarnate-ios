@@ -1,0 +1,42 @@
+name: IncarnateEdge
+options:
+  deploymentTarget:
+    iOS: "26.0"
+packages:
+  ConversationCore:
+    path: .
+  FluidAudio:
+    url: https://github.com/FluidInference/FluidAudio.git
+    revision: 915a392a3b214205fcf4860cc3608bde35891d03
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+targets:
+  IncarnateEdge:
+    type: application
+    platform: iOS
+    sources:
+      - App
+      - path: Fixtures
+        buildPhase: resources
+        excludes: ["**/*.md"]
+    info:
+      path: App/Info.plist
+      properties:
+        CFBundleDisplayName: Incarnate Edge
+        UILaunchScreen: {}
+        LSSupportsOpeningDocumentsInPlace: true
+        UIFileSharingEnabled: true
+    dependencies:
+      - package: ConversationCore
+      - package: FluidAudio
+        product: FluidAudio
+      - framework: .local/LlamaRuntime.xcframework
+        embed: false
+      - sdk: Accelerate.framework
+      - sdk: libc++.tbd
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: ai.incarnate.edge
+        CURRENT_PROJECT_VERSION: 1
+        MARKETING_VERSION: "0.1"

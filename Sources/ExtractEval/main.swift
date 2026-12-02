@@ -32,7 +32,7 @@ func grammar(kinds: [FindingKind]) -> String {
 
 // MARK: - Variants
 
-enum Pass: Sendable { case baseline, qwen3Commitment, focused(FindingKind), detectFill(FindingKind) }
+enum Pass: Sendable { case baseline, qwen3Commitment, focused(FindingKind), focusedV2(FindingKind) }
 
 struct Variant: Sendable {
     let name: String
@@ -53,6 +53,9 @@ let variants: [String: Variant] = [
     "4b-focused": Variant(name: "4b-focused", passes: FindingKind.allCases.map(Pass.focused), thinkPrefill: false, filterByPass: true),
     "1.7b-reconciled": Variant(name: "1.7b-reconciled", passes: [.baseline, .qwen3Commitment], thinkPrefill: true, filterByPass: true, reconcile: true),
     "4b-reconciled": Variant(name: "4b-reconciled", passes: [.baseline, .qwen3Commitment], thinkPrefill: false, filterByPass: true, reconcile: true),
+    // Research-based v2: per-kind passes with shared rules, transcript-first layout (cacheable prefix).
+    "4b-v2": Variant(name: "4b-v2", passes: FindingKind.allCases.map(Pass.focusedV2), thinkPrefill: false, filterByPass: true),
+    "1.7b-v2": Variant(name: "1.7b-v2", passes: FindingKind.allCases.map(Pass.focusedV2), thinkPrefill: true, filterByPass: true),
     "1.7b-focused": Variant(name: "1.7b-focused", passes: FindingKind.allCases.map(Pass.focused), thinkPrefill: true, filterByPass: true),
 ]
 
@@ -75,7 +78,8 @@ struct ServerProvider: ConversationReasoningProvider {
             switch pass {
             case .baseline: (messages, kinds) = (try SemanticPrompt.qwenBaselineMessages(for: chunk), FindingKind.allCases)
             case .qwen3Commitment: (messages, kinds) = (try SemanticPrompt.qwen3Messages(for: chunk), FindingKind.allCases)
-            case .focused(let k), .detectFill(let k): (messages, kinds) = (try SemanticPrompt.qwenMessages(for: chunk, kind: k), [k])
+            case .focused(let k): (messages, kinds) = (try SemanticPrompt.qwenMessages(for: chunk, kind: k), [k])
+            case .focusedV2(let k): (messages, kinds) = (try SemanticPrompt.focusedV2Messages(for: chunk, kind: k), [k])
             }
             let prefill = variant.thinkPrefill ? "<think>\n\n</think>\n\n" : ""
             let prompt = "<|im_start|>system\n\(messages.system)<|im_end|>\n<|im_start|>user\n\(messages.user)<|im_end|>\n<|im_start|>assistant\n\(prefill)"
@@ -125,7 +129,7 @@ actor Stats {
 // MARK: - Gold and scoring
 
 struct GoldCase: Decodable {
-    struct Item: Decodable { let kind: String; let description: String; let owner: String?; let due: String?; let evidenceIds: [String]; let status: String }
+    struct Item: Decodable { let kind: String; let description: String; let owner: String?; let due: String?; let evidenceIds: [String]; let status: String; let optional: Bool? }
     let id: String
     let source: String
     let gold: [Item]
@@ -145,22 +149,29 @@ struct CaseResult: Encodable {
     let failures: [String]
 }
 
+/// One-to-one match on kind plus at least one cited row from the gold evidence. Optional gold items
+/// (borderline cases in HeldOutGold.json) are neither required nor penalised.
 func score(_ c: GoldCase, _ found: [Finding]) -> (tp: Int, fp: Int, fn: Int, owner: Int, due: Int, status: Int, missed: [String]) {
     var used = Set<Int>()
-    var tp = 0, owner = 0, due = 0, status = 0
+    var tp = 0, fn = 0, owner = 0, due = 0, status = 0
     var missed: [String] = []
-    for g in c.gold {
+    for g in c.gold.sorted(by: { ($0.optional ?? false ? 1 : 0) < ($1.optional ?? false ? 1 : 0) }) {
         let ids = Set(g.evidenceIds)
         if let i = found.indices.first(where: { !used.contains($0) && found[$0].kind.rawValue == g.kind
                 && !ids.isDisjoint(with: found[$0].evidence.map(\.segmentId)) }) {
-            used.insert(i); tp += 1
+            used.insert(i)
+            if g.optional == true { continue }
+            tp += 1
             let f = found[i]
             if f.ownerSpeakerId == g.owner { owner += 1 }
             if (f.dueText?.lowercased()).map({ $0.contains((g.due ?? "\u{1}").lowercased()) }) ?? (g.due == nil) { due += 1 }
             if f.status.rawValue == g.status { status += 1 }
-        } else { missed.append("\(g.kind): \(g.description)") }
+        } else if g.optional != true {
+            fn += 1
+            missed.append("\(g.kind): \(g.description)")
+        }
     }
-    return (tp, found.count - used.count, c.gold.count - tp, owner, due, status, missed)
+    return (tp, found.count - used.count, fn, owner, due, status, missed)
 }
 
 // MARK: - Main
@@ -174,7 +185,8 @@ guard let name = args.first, let variant = variants[name] else {
 let server = URL(string: flag("--server") ?? "http://127.0.0.1:8080")!
 let only = flag("--only").map { Set($0.split(separator: ",").map(String.init)) }
 let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-let cases = try JSONDecoder().decode([GoldCase].self, from: Data(contentsOf: root.appendingPathComponent("Fixtures/TranscriptGold.json")))
+let goldFile = flag("--gold").map { URL(fileURLWithPath: $0) } ?? root.appendingPathComponent("Fixtures/TranscriptGold.json")
+let cases = try JSONDecoder().decode([GoldCase].self, from: Data(contentsOf: goldFile))
     .filter { (args.contains("--include-long") || $0.id != "long_input") && (only?.contains($0.id) ?? true) }
 
 let stats = Stats()

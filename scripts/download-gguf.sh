@@ -23,7 +23,16 @@ case "${1:-qwen3-1.7b}" in
     name=qwen3-1.7b-q4_k_m.gguf
     hash=72c5c3cb38fa32d5256e2fe30d03e7a64c6c79e668ad84057e3bd66e250b24fb
     ;;
-  *) echo "Usage: $0 [1.5b|qwen3-1.7b|3b]" >&2; exit 2 ;;
+  qwen3-4b)
+    # Qwen3-4B-Instruct-2507 (Apache-2.0 upstream weights), bartowski Q4_K_M quantization.
+    model=Qwen_Qwen3-4B-Instruct-2507-GGUF
+    owner=bartowski
+    revision=ae44f08e1392f39c0e474af10c3ff8355c8b6688
+    upstream_name=Qwen_Qwen3-4B-Instruct-2507-Q4_K_M.gguf
+    name=qwen3-4b-instruct-2507-q4_k_m.gguf
+    hash=2fde00ce69dd4899c70d020845e2638353015bba0fdf161b3eb965f2bca4464e
+    ;;
+  *) echo "Usage: $0 [1.5b|qwen3-1.7b|3b|qwen3-4b]" >&2; exit 2 ;;
 esac
 file=".local/$name"
 if [[ ! -f "$file" ]]; then

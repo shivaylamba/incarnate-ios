@@ -15,6 +15,7 @@ private enum ModelChoice: String, CaseIterable, Identifiable {
     case gguf = "Local GGUF"
     case ggufQwen3 = "Local GGUF · Qwen3 1.7B"
     case ggufLarge = "Local GGUF · 3B"
+    case ggufQwen3Instruct4B = "Local GGUF · Qwen3 4B Instruct"
     var id: Self { self }
     var variant: GGUFVariant? {
         switch self {
@@ -22,6 +23,7 @@ private enum ModelChoice: String, CaseIterable, Identifiable {
         case .gguf: .small
         case .ggufQwen3: .qwen3
         case .ggufLarge: .large
+        case .ggufQwen3Instruct4B: .qwen3Instruct4B
         }
     }
 }

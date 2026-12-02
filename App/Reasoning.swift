@@ -77,21 +77,26 @@ struct AppleReasoning: ConversationReasoningProvider {
 }
 
 enum GGUFVariant: CaseIterable, Sendable {
-    case small, qwen3, large
+    case small, qwen3, large, qwen3Instruct4B
 
     var name: String {
         switch self {
         case .small: "Qwen2.5-1.5B-Instruct"
         case .qwen3: "Qwen3-1.7B"
         case .large: "Qwen2.5-3B-Instruct"
+        case .qwen3Instruct4B: "Qwen3-4B-Instruct-2507"
         }
     }
+    /// Qwen3 hybrid-thinking models need an empty think block; the 2507 Instruct model has no thinking mode.
+    var thinkPrefill: Bool { self == .qwen3 }
     var filename: String { "\(name.lowercased())-q4_k_m.gguf" }
     var hash: String {
         switch self {
         case .small: "6a1a2eb6d15622bf3c96857206351ba97e1af16c30d7a74ee38970e434e9407e"
         case .qwen3: "72c5c3cb38fa32d5256e2fe30d03e7a64c6c79e668ad84057e3bd66e250b24fb"
         case .large: "626b4a6678b86442240e33df819e00132d3ba7dddfe1cdc4fbb18e0a9615c62d"
+        // bartowski/Qwen_Qwen3-4B-Instruct-2507-GGUF@ae44f08, Q4_K_M, Apache-2.0 upstream weights.
+        case .qwen3Instruct4B: "2fde00ce69dd4899c70d020845e2638353015bba0fdf161b3eb965f2bca4464e"
         }
     }
     var size: Int {
@@ -99,6 +104,7 @@ enum GGUFVariant: CaseIterable, Sendable {
         case .small: 1_117_320_736
         case .qwen3: 1_282_439_584
         case .large: 2_104_932_768
+        case .qwen3Instruct4B: 2_497_280_736
         }
     }
 }
@@ -110,7 +116,7 @@ struct GGUFAsset: Sendable {
     static func verify(_ url: URL) throws -> GGUFVariant {
         let attrs = try url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
         guard attrs.isRegularFile == true, let variant = GGUFVariant.allCases.first(where: { $0.size == attrs.fileSize }) else {
-            throw ConversationError.invalid("Choose a pinned Qwen Q4_K_M GGUF (Qwen2.5 1.5B, Qwen3 1.7B, or Qwen2.5 3B).")
+            throw ConversationError.invalid("Choose a pinned Qwen Q4_K_M GGUF (Qwen2.5 1.5B, Qwen3 1.7B, Qwen2.5 3B or Qwen3 4B Instruct 2507).")
         }
         let reader = try FileHandle(forReadingFrom: url)
         defer { try? reader.close() }
@@ -170,37 +176,51 @@ actor GGUFReasoning: ConversationReasoningProvider {
         model = nil
     }
 
+    /// One extraction pass: the prompt is `prefix + tail`. Consecutive passes with the same prefix
+    /// decode it once and rewind the KV cache to it, so only each pass's tail is prefilled.
+    private struct Pass {
+        let prefix: String
+        let tail: String
+        let kinds: [FindingKind]
+        let general: Bool
+    }
+
+    private func chat(_ messages: (system: String, user: String), splitAt marker: String?) -> (prefix: String, tail: String) {
+        let prefill = asset.variant.thinkPrefill ? "<think>\n\n</think>\n\n" : ""
+        let full = "<|im_start|>system\n\(messages.system)<|im_end|>\n<|im_start|>user\n\(messages.user)<|im_end|>\n<|im_start|>assistant\n\(prefill)"
+        guard let marker, let range = full.range(of: marker) else { return ("", full) }
+        return (String(full[..<range.lowerBound]), String(full[range.lowerBound...]))
+    }
+
+    private func passes(for chunk: TranscriptChunk) throws -> [Pass] {
+        switch asset.variant {
+        case .small:
+            let m = chat(try SemanticPrompt.qwenBaselineMessages(for: chunk), splitAt: nil)
+            return [Pass(prefix: m.prefix, tail: m.tail, kinds: FindingKind.allCases, general: true)]
+        case .qwen3:
+            let general = chat(try SemanticPrompt.qwenBaselineMessages(for: chunk), splitAt: nil)
+            let commitment = chat(try SemanticPrompt.qwen3Messages(for: chunk), splitAt: nil)
+            return [Pass(prefix: general.prefix, tail: general.tail, kinds: FindingKind.allCases, general: true),
+                    Pass(prefix: commitment.prefix, tail: commitment.tail, kinds: FindingKind.allCases, general: false)]
+        case .large:
+            return try FindingKind.allCases.map { kind in
+                let m = chat(try SemanticPrompt.qwenMessages(for: chunk, kind: kind), splitAt: nil)
+                return Pass(prefix: m.prefix, tail: m.tail, kinds: [kind], general: false)
+            }
+        case .qwen3Instruct4B:
+            // Focused v2 passes share system prompt and transcript; only the task differs.
+            return try FindingKind.allCases.map { kind in
+                let m = chat(try SemanticPrompt.focusedV2Messages(for: chunk, kind: kind), splitAt: "Task: extract ONLY")
+                return Pass(prefix: m.prefix, tail: m.tail, kinds: [kind], general: false)
+            }
+        }
+    }
+
     func analyze(chunk: TranscriptChunk, options: ReasoningOptions) async throws -> ChunkFindings {
         try load()
         guard let model, let vocab = llama_model_get_vocab(model) else {
             throw ConversationError.unavailable("The GGUF vocabulary could not be loaded.")
         }
-        let kinds: [FindingKind?] = switch asset.variant {
-        case .small: [nil]
-        case .qwen3: [nil, .commitment]
-        case .large: FindingKind.allCases.map(Optional.some)
-        }
-        var findings: [Finding] = []
-        for kind in kinds {
-            try Task.checkCancellation()
-            let messages = if asset.variant == .qwen3 && kind == .commitment {
-                try SemanticPrompt.qwen3Messages(for: chunk)
-            } else {
-                try kind.map { try SemanticPrompt.qwenMessages(for: chunk, kind: $0) }
-                    ?? SemanticPrompt.qwenBaselineMessages(for: chunk)
-            }
-            let prefill = asset.variant == .qwen3 ? "<think>\n\n</think>\n\n" : ""
-            let prompt = "<|im_start|>system\n\(messages.system)<|im_end|>\n<|im_start|>user\n\(messages.user)<|im_end|>\n<|im_start|>assistant\n\(prefill)"
-            let candidates = try generate(prompt: prompt, kind: asset.variant == .qwen3 ? nil : kind,
-                                          model: model, vocab: vocab, options: options).findings
-            findings += asset.variant == .qwen3
-                ? candidates.filter { ($0.kind == .commitment) == (kind == .commitment) } : candidates
-        }
-        return ChunkFindings(findings: findings)
-    }
-
-    private func generate(prompt: String, kind: FindingKind?, model: OpaquePointer, vocab: OpaquePointer,
-                          options: ReasoningOptions) throws -> ChunkFindings {
         var config = llama_context_default_params()
         config.n_ctx = 4_096
         config.n_batch = 512
@@ -210,27 +230,66 @@ actor GGUFReasoning: ConversationReasoningProvider {
             throw ConversationError.unavailable("Could not allocate a 4096-token GGUF context.")
         }
         defer { llama_free(context) }
-        var tokens = [llama_token](repeating: 0, count: prompt.utf8.count + 8)
-        let tokenCount = prompt.withCString { bytes in
-            llama_tokenize(vocab, bytes, Int32(prompt.utf8.count), &tokens, Int32(tokens.count), false, true)
+        var general: [Finding] = [], specialised: [Finding] = []
+        var cachedPrefix: String?
+        var prefixTokens: Int32 = 0
+        for pass in try passes(for: chunk) {
+            try Task.checkCancellation()
+            if pass.prefix != cachedPrefix {
+                llama_memory_seq_rm(llama_get_memory(context), -1, -1, -1)
+                prefixTokens = try decode(pass.prefix, context: context, vocab: vocab, used: 0, options: options)
+                cachedPrefix = pass.prefix
+            } else {
+                // Rewind to the shared prefix: drop the previous pass's tail and generated tokens.
+                guard llama_memory_seq_rm(llama_get_memory(context), 0, prefixTokens, -1) else {
+                    throw ConversationError.invalid("Could not rewind the GGUF context.")
+                }
+            }
+            _ = try decode(pass.tail, context: context, vocab: vocab, used: prefixTokens, options: options)
+            let candidates = try sample(kinds: pass.kinds, context: context, vocab: vocab, options: options).findings
+            if pass.general { general += candidates } else { specialised += candidates }
         }
-        guard tokenCount > 0, Int(tokenCount) + options.maximumOutputTokens <= config.n_ctx else {
+        switch asset.variant {
+        case .qwen3:
+            // The commitment pass wins over a general-pass finding of another kind on the same rows
+            // (measured: the general pass labelled first-person promises as decisions).
+            return ChunkFindings(findings: SemanticPipeline.preferSpecialised(general: general, specialised: specialised,
+                                                                              specialisedKinds: [.commitment]))
+        default:
+            return ChunkFindings(findings: general + specialised)
+        }
+    }
+
+    /// Tokenizes and decodes `text` after `used` tokens already in the context; returns its token count.
+    private func decode(_ text: String, context: OpaquePointer, vocab: OpaquePointer, used: Int32,
+                        options: ReasoningOptions) throws -> Int32 {
+        guard !text.isEmpty else { return 0 }
+        var tokens = [llama_token](repeating: 0, count: text.utf8.count + 8)
+        let tokenCount = text.withCString { bytes in
+            llama_tokenize(vocab, bytes, Int32(text.utf8.count), &tokens, Int32(tokens.count), false, true)
+        }
+        guard tokenCount > 0, Int(used + tokenCount) + options.maximumOutputTokens <= Int(llama_n_ctx(context)) else {
             throw ConversationError.invalid("Chunk exceeded the GGUF context window.")
         }
-        for start in stride(from: 0, to: Int(tokenCount), by: Int(config.n_batch)) {
+        let batch = Int(llama_n_batch(context))
+        for start in stride(from: 0, to: Int(tokenCount), by: batch) {
             try Task.checkCancellation()
-            let count = min(Int(config.n_batch), Int(tokenCount) - start)
+            let count = min(batch, Int(tokenCount) - start)
             let result = tokens.withUnsafeMutableBufferPointer {
                 llama_decode(context, llama_batch_get_one($0.baseAddress! + start, Int32(count)))
             }
             guard result == 0 else { throw ConversationError.invalid("GGUF prompt evaluation failed (\(result)).") }
         }
+        return tokenCount
+    }
+
+    private func sample(kinds: [FindingKind], context: OpaquePointer, vocab: OpaquePointer,
+                        options: ReasoningOptions) throws -> ChunkFindings {
         guard let sampler = llama_sampler_chain_init(llama_sampler_chain_default_params()) else {
             throw ConversationError.invalid("Could not allocate the GGUF sampler.")
         }
         defer { llama_sampler_free(sampler) }
-        let allowedKinds = kind.map { [$0] } ?? FindingKind.allCases
-        let kindRule = "kind ::= " + allowedKinds.map { #""\""# + $0.rawValue + #"\"""# }.joined(separator: " | ")
+        let kindRule = "kind ::= " + kinds.map { #""\""# + $0.rawValue + #"\"""# }.joined(separator: " | ")
         guard let grammar = llama_sampler_init_grammar(vocab, Self.schema + "\n" + kindRule, "root") else {
             throw ConversationError.invalid("Could not initialize constrained decoding.")
         }

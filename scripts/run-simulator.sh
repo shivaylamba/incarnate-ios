@@ -11,7 +11,7 @@ if [[ "${STAGE_LOCAL_FIXTURES:-0}" == 1 ]]; then
   root="$(xcrun simctl get_app_container "$device" ai.incarnate.edge data)"
   mkdir -p "$root/Documents"
   cp -n Fixtures/Meeting.txt "$root/Documents/"
-  for path in .local/qwen2.5-{1.5b,3b}-instruct-q4_k_m.gguf .local/qwen3-1.7b-q4_k_m.gguf .local/AudioFixtures/*.wav; do
+  for path in .local/qwen2.5-{1.5b,3b}-instruct-q4_k_m.gguf .local/qwen3-1.7b-q4_k_m.gguf .local/qwen3-4b-instruct-2507-q4_k_m.gguf .local/AudioFixtures/*.wav; do
     [[ ! -f "$path" ]] || cp -n "$path" "$root/Documents/"
   done
   if [[ -d .local/AudioModels && ! -e "$root/Documents/AudioModels" ]]; then

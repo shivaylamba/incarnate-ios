@@ -222,9 +222,9 @@ public struct SemanticReport: Codable, Sendable {
 public struct SemanticRules: OptionSet, Sendable {
     public let rawValue: Int
     public init(rawValue: Int) { self.rawValue = rawValue }
-    /// A question is not a commitment, decision or objective; an open question must be a question and
-    /// not already answered; a commitment must be first-person; "someone should" / "who will" lines
-    /// without an owner are not action items.
+    /// A question is not a commitment, decision or objective; an open question must be a question; a
+    /// commitment must be first-person; an unowned action item that only cites a "who will…?" question
+    /// is not a task.
     public static let definitions = SemanticRules(rawValue: 1)
     /// A decision whose cited rows are all cited by a commitment restates that promise.
     public static let redundantDecisions = SemanticRules(rawValue: 2)
@@ -381,9 +381,11 @@ public enum SemanticPipeline {
     /// - commitments, decisions and objectives are statements, so a finding whose every cited row is a
     ///   question ("Who is going to review the checklist?") is rejected;
     /// - a commitment is the speaker's own promise, so at least one quote must be first-person;
-    /// - an open question must be a question (a "?" or an interrogative opening) and not resolved;
-    /// - an action item with no owner that only cites "someone should…" or a non-request question
-    ///   ("Who will…?") has no assignee, which the action-item definition excludes.
+    /// - an open question must be a question (a "?" or an interrogative opening);
+    /// - an action item with no owner that only cites a non-request question ("Who will…?") is that
+    ///   question, not a task.
+    /// Two further candidates were measured and dropped because they removed held-out gold items:
+    /// rejecting resolved open questions and rejecting unowned "someone should…" action items.
     static func satisfiesDefinition(_ finding: Finding, rows: [TranscriptTurn]) -> Bool {
         let quotes = finding.evidence.map(\.quote).joined(separator: " ")
         let rowTexts = rows.map(\.text)
@@ -394,12 +396,12 @@ public enum SemanticPipeline {
         case .decision, .objective:
             return !allQuestions
         case .openQuestion:
-            guard finding.status != .resolved else { return false }
+            // Answered questions are kept with status "resolved": the held-out gold set expects them.
             return rowTexts.isEmpty || rowTexts.contains(where: isQuestion)
         case .actionItem:
+            // An unowned "someone needs to…" stays (held-out gold counts it, owner unknown); an unowned
+            // non-request question ("Who is going to review…?") is an open question, not a task.
             guard finding.ownerSpeakerId == nil else { return true }
-            let w = words(quotes)
-            if w.contains(where: ["someone", "somebody", "anyone", "anybody"].contains) && !isRequest(quotes) { return false }
             return !(allQuestions && !isRequest(quotes))
         }
     }

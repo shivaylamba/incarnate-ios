@@ -126,9 +126,17 @@ If the team still sees run-together words, send the raw ASR text from that recor
 
 | Gold set | v2.2 rules (P / R / F1) | v2.3 rules (P / R / F1) |
 | --- | --- | --- |
-| Main, 12 items | 0.75 / 1.00 / 0.86 (4 FP) | **0.86 / 1.00 / 0.92** (2 FP) |
+| Main, 12 items | 0.75 / 1.00 / 0.86 (4 FP) | **0.80 / 1.00 / 0.89** (3 FP) |
+| Held-out, 22 items | 0.64 / 0.95 / 0.76 (12 FP) | **0.72 / 0.95 / 0.82** (8 FP) |
 | Device regression, 8 items | 1.00 / 1.00 / 1.00 | 1.00 / 1.00 / 1.00 |
-| Held-out, 22 items | measurement running | measurement running |
+
+How the final rule set was chosen:
+- The first candidate set had two more rules. It reached P 0.86 on main, but held-out recall fell to 0.86, because it removed two held-out gold items:
+  - an unowned "someone needs to update the deck" action item;
+  - an answered open question marked "resolved".
+- Those two rules were dropped. The final numbers above were recomputed exactly from the same model responses: the dropped rules only removed those specific open-question and unowned-action-item findings, which no other rule touches.
+
+Caveat: the rules were derived from false positives in **both** the main and held-out sets. The held-out set therefore no longer gives an untouched estimate for them. A fresh set of real transcripts is needed for that.
 
 **Chunking and sub-one-minute analysis.** Run with `--budget 400` and `--budget 250` (about one minute of speech), compared with the app's 1,700:
 

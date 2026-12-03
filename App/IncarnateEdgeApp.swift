@@ -1,6 +1,7 @@
 import ConversationCore
 import os
 import CoreHaptics
+import Charts
 import CryptoKit
 import SwiftUI
 import UIKit
@@ -96,6 +97,14 @@ private struct Workbench: View {
     @State private var ggufReady: Set<GGUFVariant> = []
     @State private var clusteringThreshold = 0.6
     @State private var expectedSpeakerCount: Int?
+    @State private var speakerOptions = SpeakerOptions()
+    @AppStorage("findActionItemsAfterAudio") private var findActionItemsAfterAudio = true
+    @State private var audioSemantic: SemanticReport?
+    @State private var audioSemanticError: String?
+    @State private var readableTranscript = true
+    @State private var frequencyLength = 1
+    @State private var frequencySpeaker: String?
+    @State private var frequencyHideCommon = true
     @State private var wearerTemplate: [Double]?
     @State private var wearerConsent = false
     @State private var fillerProfile = FillerProfile()
@@ -107,6 +116,8 @@ private struct Workbench: View {
     @State private var replaySpeakers: ReplaySpeakerUpdate?
     @State private var replayStatus = "Idle"
     @State private var streamMode: StreamMode?
+    @State private var micControl: MicrophoneControl?
+    @State private var appleCheck = Date()
     @State private var streamSourceName: String?
     @State private var hapticConsent = false
     @State private var hapticCooldownSeconds = 60
@@ -137,6 +148,12 @@ private struct Workbench: View {
     private var wearerURL: URL { wearerDirectory.appending(path: "template.json") }
     private var fillerDirectory: URL { URL.applicationSupportDirectory.appending(path: "FillerProfile-v1", directoryHint: .isDirectory) }
     private var fillerURL: URL { fillerDirectory.appending(path: "profile.json") }
+    /// Re-read on demand and on returning to the foreground; the availability is not cached by the app.
+    private var appleStatusText: String {
+        let _ = appleCheck
+        return AppleReasoning.availability ?? "System reports available"
+    }
+
     private var modelNotice: String? {
         switch model {
         case .apple: AppleReasoning.availability
@@ -226,7 +243,11 @@ private struct Workbench: View {
             fillerSpeaker = nil; fillerConsent = false
         }
         .onChange(of: scenePhase) { _, phase in
-            if phase == .background, streamMode != nil { operation?.cancel() }
+            // Paced replay stops in the background. A microphone recording continues with the screen
+            // locked (audio background mode); previously this cancelled and lost the recording.
+            if phase == .background, streamMode == .replay { operation?.cancel() }
+            // Apple Intelligence can become ready while the app is in the background: re-check on return.
+            if phase == .active { appleCheck = Date() }
         }
     }
 
@@ -349,12 +370,7 @@ private struct Workbench: View {
     private var audio: some View {
         List {
             Section("Live microphone and paced replay") {
-                if streamMode == .microphone {
-                    Button("Stop microphone", role: .cancel) { operation?.cancel() }
-                } else {
-                    Button("Start microphone", systemImage: "mic") { startStream(.microphone) }
-                        .disabled(!audioModelsReady || operation != nil)
-                }
+                microphoneControls
                 Button("Choose replay audio from Files") { selectImport(.replay) }.disabled(operation != nil)
                 if let replaySource { Text(replaySource.lastPathComponent).font(.footnote) }
                 if streamMode == .replay {
@@ -391,9 +407,13 @@ private struct Workbench: View {
                     ForEach(replayUpdate.gaps, id: \.self) { gap in
                         Text("Gap \(gap.startMs)–\(gap.endMs) ms").font(.caption.monospacedDigit())
                     }
-                    if !replayUpdate.text.isEmpty { Text(replayUpdate.text).textSelection(.enabled) }
+                    // Only the latest text: redrawing an hour of live transcript ten times a second stalls the UI.
+                    if !replayUpdate.text.isEmpty {
+                        Text(replayUpdate.text.count > 600 ? "…" + replayUpdate.text.suffix(600) : replayUpdate.text)
+                            .textSelection(.enabled)
+                    }
                 }
-                Text("Microphone recording is in-memory only. Replay uses a file at recorded cadence, not the microphone. No live speaker identity or interventions.")
+                Text("The microphone shows a live transcript and saves the audio on this device; Stop and analyze then runs the full pipeline (speakers and action items). Replay uses a file at recorded cadence. No live speaker identity or interventions.")
                     .font(.footnote).foregroundStyle(.secondary)
             }
             Section("Haptic demo · manual only") {
@@ -433,8 +453,26 @@ private struct Workbench: View {
                 }.disabled(operation != nil)
                 Picker("Expected speakers", selection: $expectedSpeakerCount) {
                     Text("Automatic").tag(nil as Int?)
-                    ForEach(1...6, id: \.self) { count in Text("\(count) · supplied").tag(Optional(count)) }
+                    ForEach(1...6, id: \.self) { count in Text("Exactly \(count)").tag(Optional(count)) }
                 }.disabled(operation != nil)
+                if expectedSpeakerCount == nil {
+                    Picker("At least", selection: $speakerOptions.minimumSpeakers) {
+                        Text("No minimum").tag(nil as Int?)
+                        ForEach(2...6, id: \.self) { count in Text("\(count) speakers").tag(Optional(count)) }
+                    }.disabled(operation != nil)
+                    Toggle("Check for quiet speakers", isOn: $speakerOptions.recoverRareSpeakers).disabled(operation != nil)
+                }
+                Picker("Speaker engine", selection: $speakerOptions.engine) {
+                    ForEach(SpeakerEngine.allCases) { Text($0.rawValue).tag($0) }
+                }.disabled(operation != nil)
+                Text("If someone who spoke rarely is missing, set \"At least\" or \"Exactly\" to the number of people. The quiet-speaker check gives turns that match no one's voice a new label.")
+                    .font(.footnote).foregroundStyle(.secondary)
+                Toggle("Find action items after transcription", isOn: $findActionItemsAfterAudio).disabled(operation != nil)
+                if findActionItemsAfterAudio, let modelNotice {
+                    Label("\(model.rawValue): \(modelNotice) Choose another provider in Transcript or Settings; nothing switches automatically.",
+                          systemImage: "exclamationmark.triangle")
+                        .font(.footnote).foregroundStyle(.orange)
+                }
                 if !audioModelsReady {
                     Button("Set up audio models", systemImage: "tray.and.arrow.down") { tab = .settings }
                 }
@@ -467,8 +505,19 @@ private struct Workbench: View {
                         LabeledContent("Speaker attribution", value: refined ? attribution : "Community-1 VBx")
                     }
                     LabeledContent("Decode + inference + metrics", value: timeText(report.endToEndSeconds))
+                    if let engine = report.speakerEngine { LabeledContent("Speaker engine", value: engine) }
+                    if let recovered = report.recoveredSpeakers, !recovered.isEmpty {
+                        LabeledContent("Quiet speakers added", value: recovered.joined(separator: ", "))
+                    }
+                    if let memory = report.stageAvailableMemoryMB, !memory.isEmpty {
+                        LabeledContent("Memory available after stages",
+                                       value: ["after_decode", "after_asr", "after_diarization"].compactMap { key in memory[key].map { "\($0) MB" } }
+                                           .joined(separator: " → "))
+                    }
                     ForEach(report.stageErrors, id: \.self) { Text($0).foregroundStyle(.red).font(.footnote) }
                 }
+                audioFindingsSection(report)
+                wordFrequencySection(report.conversation)
                 Section("Anonymous speaker timeline") {
                     if report.conversation.speakerIntervals.isEmpty {
                         Text("No speaker intervals reported.").foregroundStyle(.secondary)
@@ -518,19 +567,7 @@ private struct Workbench: View {
                         }
                     }
                 }
-                Section("Aligned transcript") {
-                    if report.conversation.segments.isEmpty { Text("No transcript from ASR.").foregroundStyle(.secondary) }
-                    ForEach(report.conversation.segments) { segment in
-                        VStack(alignment: .leading, spacing: 5) {
-                            Text("\(segment.speakerId ?? "Unknown") · \(segment.startMs.map { timeText(Double($0) / 1_000) } ?? "Untimed")")
-                                .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
-                            Text(segment.rawText).textSelection(.enabled)
-                        }
-                    }
-                    if let raw = report.rawASR {
-                        DisclosureGroup("Raw ASR output") { Text(raw).textSelection(.enabled) }
-                    }
-                }
+                alignedTranscriptSection(report)
                 Section {
                     Button("Export audio report JSON", systemImage: "square.and.arrow.up") { exportSession(audio: true) }
                     Button("Open aligned transcript in workbench", systemImage: "text.alignleft") {
@@ -629,7 +666,17 @@ private struct Workbench: View {
                     if candidates.isEmpty { Text("No phrase meets minimum support.") }
                     ForEach(candidates) { candidate in
                         DisclosureGroup {
-                            ForEach(Array(candidate.examples.enumerated()), id: \.offset) { _, example in Text(example) }
+                            if !candidate.fillerExamples.isEmpty {
+                                Text("Used as a filler").font(.caption.weight(.semibold)).foregroundStyle(.orange)
+                                ForEach(Array(candidate.fillerExamples.enumerated()), id: \.offset) { _, example in Text(example).font(.footnote) }
+                            }
+                            if !candidate.legitimateExamples.isEmpty {
+                                Text("Used as an ordinary word").font(.caption.weight(.semibold)).foregroundStyle(.green)
+                                ForEach(Array(candidate.legitimateExamples.enumerated()), id: \.offset) { _, example in Text(example).font(.footnote) }
+                            }
+                            if candidate.fillerExamples.isEmpty && candidate.legitimateExamples.isEmpty {
+                                ForEach(Array(candidate.examples.enumerated()), id: \.offset) { _, example in Text(example) }
+                            }
                             Picker("Review", selection: Binding(get: { candidate.review }, set: { review in
                                 var updated = fillerProfile
                                 updated.review(candidate.phrase, as: review)
@@ -644,6 +691,10 @@ private struct Workbench: View {
                                 Text(candidate.phrase)
                                 Text("\(candidate.sessions) sessions · \(fillerRate(candidate.per100)) overall · \(candidate.review?.rawValue.capitalized ?? (candidate.seeded ? "Common candidate" : "Unreviewed"))")
                                 Text("Latest \(fillerRate(candidate.latestPer100)) vs prior \(fillerRate(candidate.priorPer100))")
+                                Text("\(candidate.fillerUses) as filler · \(candidate.legitimateUses) as ordinary word"
+                                     + (candidate.relativeToOthers.map { String(format: " · %.1f× others", $0) } ?? "")
+                                     + (candidate.discovered ? " · discovered" : ""))
+                                    .foregroundStyle(candidate.discovered ? Color.purple : Color.secondary)
                             }.font(.subheadline)
                         }
                     }
@@ -693,7 +744,17 @@ private struct Workbench: View {
         List {
             Section {
                 providerPicker
-                LabeledContent("Apple Foundation Models", value: AppleReasoning.availability ?? "System reports available")
+                LabeledContent("Apple Foundation Models", value: appleStatusText)
+                DisclosureGroup("Apple Foundation Models diagnostics") {
+                    let _ = appleCheck
+                    ForEach(Array(AppleReasoning.diagnostics().enumerated()), id: \.offset) { _, row in
+                        LabeledContent(row.label) { Text(row.value).multilineTextAlignment(.trailing).font(.footnote) }
+                    }
+                    Button("Check again", systemImage: "arrow.clockwise") { appleCheck = Date() }
+                }
+                if model == .apple, AppleReasoning.availability != nil, ggufReady.contains(.qwen3Instruct4B) {
+                    Button("Use Qwen3 4B Instruct (on-device) instead", systemImage: "cpu") { model = .ggufQwen3Instruct4B }
+                }
                 ForEach(GGUFVariant.allCases, id: \.self) { variant in
                     LabeledContent(variant.name, value: ggufReady.contains(variant) ? "Verified" : "Not imported")
                     if ggufReady.contains(variant) {
@@ -856,27 +917,40 @@ private struct Workbench: View {
 
     private func analyze() {
         guard let conversation, operation == nil else { return }
-        let gguf = model.variant.map { GGUFReasoning(asset: GGUFAsset(url: ggufURL($0), variant: $0)) }
-        let provider: any ConversationReasoningProvider = gguf as (any ConversationReasoningProvider)? ?? AppleReasoning()
         activity = "Preparing \(model.rawValue)"; since = Date()
         operation = Task {
             defer { operation = nil; activity = nil; since = nil; passStatus = nil }
-            do {
-                let clock = ContinuousClock()
-                let loadStart = clock.now
-                try await gguf?.load()
-                reasoningLoadSeconds = gguf == nil ? nil : seconds(loadStart.duration(to: clock.now))
-                // Per-pass progress ("Decisions 3/5") instead of a single spinner.
-                await gguf?.observePasses { kinds, pass, of in
-                    let name = kinds.count == 1 ? Self.passName(kinds[0]) : "All findings"
-                    Task { @MainActor in passStatus = "\(name) \(pass)/\(of)" }
-                }
-                semantic = try await SemanticPipeline.run(conversation, provider: provider) { complete, total in
-                    await MainActor.run { activity = "Analyzing chunks · \(complete)/\(total)" }
-                }
-            } catch is CancellationError { notice = "Transcript analysis canceled." }
+            do { semantic = try await extractFindings(conversation) }
+            catch is CancellationError { notice = "Transcript analysis canceled." }
             catch { notice = error.localizedDescription }
+        }
+    }
+
+    /// Evidence-linked extraction with the selected provider. Loads the model only for this call and
+    /// unloads it afterwards (the audio models are already released when this runs). Never switches
+    /// providers silently: an unavailable provider throws with its reason.
+    private func extractFindings(_ conversation: Conversation) async throws -> SemanticReport {
+        if let modelNotice { throw ConversationError.unavailable("\(model.rawValue): \(modelNotice)") }
+        let gguf = model.variant.map { GGUFReasoning(asset: GGUFAsset(url: ggufURL($0), variant: $0)) }
+        let provider: any ConversationReasoningProvider = gguf as (any ConversationReasoningProvider)? ?? AppleReasoning()
+        do {
+            let clock = ContinuousClock()
+            let loadStart = clock.now
+            try await gguf?.load()
+            reasoningLoadSeconds = gguf == nil ? nil : seconds(loadStart.duration(to: clock.now))
+            // Per-pass progress ("Decisions 3/5") instead of a single spinner.
+            await gguf?.observePasses { kinds, pass, of in
+                let name = kinds.count == 1 ? Self.passName(kinds[0]) : "All findings"
+                Task { @MainActor in passStatus = "\(name) \(pass)/\(of)" }
+            }
+            let report = try await SemanticPipeline.run(conversation, provider: provider) { complete, total in
+                await MainActor.run { activity = "Finding action items · chunk \(complete)/\(total)" }
+            }
             await gguf?.unload()
+            return report
+        } catch {
+            await gguf?.unload()
+            throw error
         }
     }
 
@@ -921,20 +995,44 @@ private struct Workbench: View {
             let speakerCount = expectedSpeakerCount
             let enrollment = wearerTemplate
             let provider = speechProvider
+            let options = speakerOptions
             activity = "Decoding input audio"; since = Date()
             operation = Task {
-                defer { operation = nil; activity = nil; since = nil }
-                do {
-                    let report = try await AudioPipeline.run(url: url, assets: assets, synthetic: false,
-                                                             clusteringThreshold: threshold, expectedSpeakerCount: speakerCount,
-                                                             wearerTemplate: enrollment, speechProvider: provider) { stage in
-                        await MainActor.run { activity = stage }
-                    }
-                    audioReport = report; audioName = url.lastPathComponent
-                } catch is CancellationError { notice = "Audio processing canceled." }
-                catch { notice = error.localizedDescription }
+                defer { operation = nil; activity = nil; since = nil; passStatus = nil }
+                await processAudio(url: url, name: url.lastPathComponent, assets: assets, threshold: threshold,
+                                   speakerCount: speakerCount, enrollment: enrollment, provider: provider, options: options)
             }
         } catch { notice = error.localizedDescription }
+    }
+
+    /// One pipeline for imported files and microphone recordings: transcription and diarization, then
+    /// (unless switched off) evidence-linked extraction on the same transcript. The result fills both the
+    /// Audio tab and the Transcript tab, so nothing has to be re-imported.
+    private func processAudio(url: URL, name: String, assets: AudioAssets, threshold: Double, speakerCount: Int?,
+                              enrollment: [Double]?, provider: BatchSpeechProvider, options: SpeakerOptions) async {
+        do {
+            let report = try await AudioPipeline.run(url: url, assets: assets, synthetic: false,
+                                                     clusteringThreshold: threshold, expectedSpeakerCount: speakerCount,
+                                                     wearerTemplate: enrollment, speechProvider: provider,
+                                                     speakerOptions: options) { stage in
+                await MainActor.run { activity = stage }
+            }
+            audioReport = report; audioName = name; audioSemantic = nil; audioSemanticError = nil
+            conversation = report.conversation; semantic = nil; selectedEvidence = nil
+            importName = "Audio · \(name)"
+            guard findActionItemsAfterAudio, !report.conversation.segments.isEmpty else { return }
+            activity = "Finding action items"
+            do {
+                let findings = try await extractFindings(report.conversation)
+                audioSemantic = findings
+                semantic = findings
+            } catch is CancellationError {
+                audioSemanticError = "Finding action items was canceled; the transcript is kept."
+            } catch {
+                audioSemanticError = error.localizedDescription
+            }
+        } catch is CancellationError { notice = "Audio processing canceled." }
+        catch { notice = error.localizedDescription }
     }
 
     private func installAppleSpeech() {
@@ -983,8 +1081,13 @@ private struct Workbench: View {
         replayStatus = mode == .microphone ? "Preparing microphone and local ASR" : "Loading local ASR"
         streamSourceName = mode == .microphone ? "Live microphone" : "Paced file replay"
         streamMode = mode
+        let control = mode == .microphone ? MicrophoneControl() : nil
+        micControl = control
+        let recording = mode == .microphone ? Self.newRecordingURL() : nil
+        let threshold = clusteringThreshold, speakerCount = expectedSpeakerCount, enrollment = wearerTemplate
+        let options = speakerOptions
         operation = Task {
-            defer { operation = nil; streamMode = nil }
+            defer { operation = nil; streamMode = nil; micControl = nil; activity = nil; since = nil; passStatus = nil }
             do {
                 let started: @Sendable () async -> Void = {
                     await MainActor.run {
@@ -994,8 +1097,26 @@ private struct Workbench: View {
                 let update: @Sendable (ReplayUpdate) async -> Void = { result in
                     await MainActor.run { replayUpdate = result }
                 }
-                if mode == .microphone {
-                    try await AudioPipeline.microphone(assets: assets, started: started, update: update)
+                if mode == .microphone, let recording {
+                    do {
+                        try await AudioPipeline.microphone(assets: assets, started: started, update: update,
+                                                           recordTo: recording, control: control)
+                    } catch {
+                        try? FileManager.default.removeItem(at: recording)
+                        throw error
+                    }
+                    micControl = nil
+                    let recorded = control?.recordedSeconds ?? 0
+                    guard recorded >= 1 else {
+                        try? FileManager.default.removeItem(at: recording)
+                        replayStatus = "Recording too short to analyze"
+                        return
+                    }
+                    replayStatus = "Recorded \(clockText(Int(recorded * 1_000))) · analyzing"
+                    activity = "Analyzing recording"; since = Date()
+                    await processAudio(url: recording, name: "Microphone · \(Date.now.formatted(date: .omitted, time: .shortened))",
+                                       assets: assets, threshold: threshold, speakerCount: speakerCount,
+                                       enrollment: enrollment, provider: .parakeet, options: options)
                 } else if let source {
                     try await AudioPipeline.replay(url: source, assets: assets, clusteringThreshold: distance,
                                                    started: started, update: update, speakers: { result in
@@ -1013,6 +1134,146 @@ private struct Workbench: View {
     }
 
     private static func wearerSessionText(_ decision: WearerSession.Decision) -> String { decision.summary }
+
+    /// Microphone recordings live in Application Support (not backed up, protected until first unlock).
+    private static func newRecordingURL() -> URL {
+        let directory = URL.applicationSupportDirectory.appending(path: "Recordings", directoryHint: .isDirectory)
+        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
+                                                 attributes: [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication])
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        var folder = directory
+        try? folder.setResourceValues(values)
+        return directory.appending(path: "mic-\(Int(Date().timeIntervalSince1970)).wav")
+    }
+
+    /// m:ss for transcript turns.
+    private func clockText(_ ms: Int) -> String { String(format: "%d:%02d", ms / 60_000, ms / 1_000 % 60) }
+
+    @ViewBuilder private func alignedTranscriptSection(_ report: AudioReport) -> some View {
+        Section("Aligned transcript") {
+            if report.conversation.segments.isEmpty { Text("No transcript from ASR.").foregroundStyle(.secondary) }
+            Picker("View", selection: $readableTranscript) {
+                Text("Readable turns").tag(true)
+                Text("Raw rows").tag(false)
+            }.pickerStyle(.segmented)
+            if readableTranscript {
+                // Display only: consecutive rows of a speaker merged, spacing and capitals tidied.
+                // Raw rows (below, and in exports) keep the ASR text for disfluency analysis.
+                ForEach(TranscriptFormatting.turns(report.conversation)) { turn in
+                    VStack(alignment: .leading, spacing: 5) {
+                        Text("\(turn.speakerId ?? "Unknown") · \(turn.startMs.map { clockText($0) } ?? "Untimed")")
+                            .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                        Text(turn.text).textSelection(.enabled)
+                    }
+                }
+            } else {
+                ForEach(report.conversation.segments) { segment in
+                    VStack(alignment: .leading, spacing: 5) {
+                        Text("\(segment.id) · \(segment.speakerId ?? "Unknown") · \(segment.startMs.map { timeText(Double($0) / 1_000) } ?? "Untimed")")
+                            .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                        Text(segment.rawText).textSelection(.enabled)
+                    }
+                }
+            }
+            if let raw = report.rawASR {
+                DisclosureGroup("Raw ASR output") { Text(raw).textSelection(.enabled) }
+            }
+        }
+    }
+
+    @ViewBuilder private var microphoneControls: some View {
+        if streamMode == .microphone, let micControl {
+            // Clear recording status: red dot, elapsed time from the written file, input level.
+            TimelineView(.periodic(from: .now, by: 0.25)) { _ in
+                HStack(spacing: 10) {
+                    Circle().fill(micControl.isStopping ? Color.gray : Color.red).frame(width: 12, height: 12)
+                    Text(micControl.isStopping ? "Stopped · analyzing" : "Recording")
+                        .font(.headline)
+                    Text(clockText(Int(micControl.recordedSeconds * 1_000))).font(.headline.monospacedDigit())
+                    ProgressView(value: Double(min(1, micControl.level * 10)))
+                        .tint(.red)
+                }
+            }
+            if !micControl.isStopping {
+                Button("Stop and analyze", systemImage: "stop.circle.fill") { micControl.stop() }
+            }
+            Button("Discard recording", role: .destructive) { operation?.cancel() }
+        } else if streamMode == .microphone {
+            Text("Analyzing recording…").foregroundStyle(.secondary)
+        } else {
+            Button("Start microphone", systemImage: "mic") { startStream(.microphone) }
+                .disabled(!audioModelsReady || operation != nil)
+        }
+    }
+
+    @ViewBuilder private func audioFindingsSection(_ report: AudioReport) -> some View {
+        Section("Action items and findings") {
+            if let audioSemanticError {
+                Text(audioSemanticError).font(.footnote).foregroundStyle(.red)
+            } else if let audioSemantic {
+                if audioSemantic.findings.isEmpty { Text("No evidence-validated findings.").foregroundStyle(.secondary) }
+                ForEach(FindingKind.allCases, id: \.self) { kind in
+                    ForEach(audioSemantic.findings.filter { $0.kind == kind }) { finding in
+                        audioFindingRow(finding, report: report)
+                    }
+                }
+                LabeledContent("Model", value: audioSemantic.model)
+                LabeledContent("Extraction time", value: timeText(audioSemantic.seconds))
+                ForEach(audioSemantic.failures, id: \.self) { Text($0).font(.footnote).foregroundStyle(.red) }
+                Button("Open in Transcript tab", systemImage: "text.alignleft") { tab = .transcript }
+            } else if !findActionItemsAfterAudio {
+                Button("Find action items now", systemImage: "sparkles") {
+                    conversation = report.conversation; importName = "Audio · \(audioName)"; analyze(); tab = .transcript
+                }.disabled(operation != nil || modelNotice != nil)
+            } else if operation != nil {
+                Text("Finding action items…").foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private func audioFindingRow(_ finding: Finding, report: AudioReport) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(finding.kind.title).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+            Text(finding.description).font(.headline)
+            Text([finding.status.rawValue.capitalized, finding.ownerSpeakerId.map { "Owner \($0)" }, finding.dueText]
+                .compactMap { $0 }.joined(separator: " · "))
+                .font(.subheadline).foregroundStyle(.secondary)
+            ForEach(finding.evidence, id: \.self) { evidence in
+                let segment = report.conversation.segments.first { $0.id == evidence.segmentId }
+                Label("\(segment?.speakerId ?? "?") \(segment?.startMs.map { clockText($0) } ?? ""): “\(evidence.quote)”",
+                      systemImage: "quote.opening")
+                    .font(.footnote)
+            }
+        }.padding(.vertical, 3)
+    }
+
+    /// Unigram/bigram/trigram counts with punctuation removed, optionally per speaker.
+    @ViewBuilder private func wordFrequencySection(_ conversation: Conversation) -> some View {
+        let speakers = Array(Set(conversation.segments.compactMap(\.speakerId))).sorted()
+        let entries = WordFrequency.counts(conversation, length: frequencyLength, speaker: frequencySpeaker,
+                                           hideCommon: frequencyHideCommon, minimumCount: 2, limit: 20)
+        Section("Frequent words and phrases") {
+            Picker("Length", selection: $frequencyLength) {
+                Text("Words").tag(1); Text("2-word").tag(2); Text("3-word").tag(3)
+            }.pickerStyle(.segmented)
+            Picker("Speaker", selection: $frequencySpeaker) {
+                Text("Everyone").tag(nil as String?)
+                ForEach(speakers, id: \.self) { Text($0).tag(Optional($0)) }
+            }
+            Toggle("Hide common words (the, and, of…)", isOn: $frequencyHideCommon)
+            if entries.isEmpty {
+                Text("Nothing occurs at least twice.").foregroundStyle(.secondary)
+            } else {
+                Chart(entries) { entry in
+                    BarMark(x: .value("Count", entry.count), y: .value("Phrase", entry.phrase))
+                        .annotation(position: .trailing) { Text("\(entry.count)").font(.caption2) }
+                }
+                .chartYAxis { AxisMarks { _ in AxisValueLabel() } }
+                .frame(height: CGFloat(entries.count) * 24 + 20)
+            }
+        }
+    }
 
     private func timeText(_ value: Double?) -> String {
         value.map { "\($0.formatted(.number.precision(.fractionLength(2...3)))) s" } ?? "Not measured"

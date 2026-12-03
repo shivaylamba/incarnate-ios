@@ -68,7 +68,8 @@ let variants: [String: Variant] = [
 
 struct ServerProvider: ConversationReasoningProvider {
     let modelName: String
-    let inputBudget = 1_700
+    /// Chunk budget in estimated tokens (`--budget`, default the app's 1,700). About 250 is ~1 minute of speech.
+    let inputBudget: Int
     let server: URL
     let variant: Variant
     let stats: Stats
@@ -129,6 +130,40 @@ struct ServerProvider: ConversationReasoningProvider {
         }
         if (json["stopped_limit"] as? Bool) == true || (json["stop_type"] as? String) == "limit" { throw ReasoningError.outputLimit }
         throw ConversationError.invalid("GGUF ended before producing a complete extraction.")
+    }
+}
+
+/// Serves each chunk's model response from a cache after the first call, so one model run can be
+/// scored under several validation rule sets without the run-to-run variation of a second run.
+actor ResponseCache {
+    enum Entry { case ok(ChunkFindings), outputLimit, failure(String) }
+    private var store: [String: Entry] = [:]
+    func get(_ key: String) -> Entry? { store[key] }
+    func put(_ key: String, _ entry: Entry) { store[key] = entry }
+}
+
+struct CachedProvider: ConversationReasoningProvider {
+    let base: ServerProvider
+    let cache: ResponseCache
+    var modelName: String { base.modelName }
+    var inputBudget: Int { base.inputBudget }
+    func readiness() async -> String? { nil }
+    func analyze(chunk: TranscriptChunk, options: ReasoningOptions) async throws -> ChunkFindings {
+        let key = try chunk.encoded()
+        let entry: ResponseCache.Entry
+        if let cached = await cache.get(key) {
+            entry = cached
+        } else {
+            do { entry = .ok(try await base.analyze(chunk: chunk, options: options)) }
+            catch ReasoningError.outputLimit { entry = .outputLimit }
+            catch { entry = .failure(error.localizedDescription) }
+            await cache.put(key, entry)
+        }
+        switch entry {
+        case .ok(let findings): return findings
+        case .outputLimit: throw ReasoningError.outputLimit
+        case .failure(let message): throw ConversationError.invalid(message)
+        }
     }
 }
 
@@ -203,7 +238,14 @@ let cases = try JSONDecoder().decode([GoldCase].self, from: Data(contentsOf: gol
     .filter { (args.contains("--include-long") || $0.id != "long_input") && (only?.contains($0.id) ?? true) }
 
 let stats = Stats()
-let provider = ServerProvider(modelName: variant.name, server: server, variant: variant, stats: stats)
+let budget = flag("--budget").flatMap(Int.init) ?? 1_700
+let provider = CachedProvider(base: ServerProvider(modelName: variant.name, inputBudget: budget, server: server,
+                                                    variant: variant, stats: stats), cache: ResponseCache())
+// Rule sets scored from the same model responses: the v2.2 validator, then the current one.
+let ruleSets: [(String, SemanticRules)] = args.contains("--compare-rules") ? [("v2.2-rules", .none), ("v2.3-rules", .standard)]
+                                                                         : [("v2.3-rules", .standard)]
+var allResults: [String: [CaseResult]] = [:]
+for (ruleName, rules) in ruleSets {
 var results: [CaseResult] = []
 for c in cases {
     let clock = ContinuousClock(); let start = clock.now
@@ -211,7 +253,7 @@ for c in cases {
     var copies = 0, relabelled = 0
     do {
         let conversation = try Conversation.imported(Data(c.text.utf8), isJSON: c.id == "malformed_json")
-        let report = try await SemanticPipeline.run(conversation, provider: provider)
+        let report = try await SemanticPipeline.run(conversation, provider: provider, rules: rules)
         found = report.findings; rejected = report.rejectedFindings; failed = report.chunksFailed; failures = report.failures
         copies = report.exampleCopies; relabelled = report.reclassified
     } catch { failures = ["import/run: \(error.localizedDescription)"] }
@@ -221,17 +263,20 @@ for c in cases {
                        predictions: found.map { "\($0.kind.rawValue) | \($0.description) | owner=\($0.ownerSpeakerId ?? "-") due=\($0.dueText ?? "-") status=\($0.status.rawValue) | \($0.evidence.map(\.segmentId).joined(separator: ","))" },
                        missed: s.missed, failures: failures)
     results.append(r)
-    print(String(format: "%-26@ tp=%d fp=%d fn=%d owner=%d due=%d status=%d rejected=%d copies=%d relabelled=%d failed=%d %.1fs", c.id as NSString, r.tp, r.fp, r.fn, r.ownerCorrect, r.dueCorrect, r.statusCorrect, r.rejected, r.exampleCopies, r.reclassified, r.chunksFailed, r.seconds))
+    print(String(format: "[%@] %-26@ tp=%d fp=%d fn=%d owner=%d due=%d status=%d rejected=%d copies=%d relabelled=%d failed=%d %.1fs", ruleName as NSString, c.id as NSString, r.tp, r.fp, r.fn, r.ownerCorrect, r.dueCorrect, r.statusCorrect, r.rejected, r.exampleCopies, r.reclassified, r.chunksFailed, r.seconds))
 }
 let tp = results.reduce(0) { $0 + $1.tp }, fp = results.reduce(0) { $0 + $1.fp }, fn = results.reduce(0) { $0 + $1.fn }
 let p = tp + fp > 0 ? Double(tp) / Double(tp + fp) : .nan, r = tp + fn > 0 ? Double(tp) / Double(tp + fn) : .nan
 let calls = await stats.calls, pt = await stats.promptTokens, gt = await stats.predictedTokens, ms = await stats.ms
-print(String(format: "TOTAL %@ tp=%d fp=%d fn=%d precision=%.3f recall=%.3f f1=%.3f | owner=%d due=%d status=%d of %d matched | rejected=%d example_copies=%d relabelled=%d | calls=%d prompt_tokens=%d gen_tokens=%d model_s=%.1f",
-             variant.name as NSString, tp, fp, fn, p, r, 2 * p * r / (p + r), results.reduce(0) { $0 + $1.ownerCorrect },
+print(String(format: "TOTAL[%@] %@ budget=%d tp=%d fp=%d fn=%d precision=%.3f recall=%.3f f1=%.3f | owner=%d due=%d status=%d of %d matched | rejected=%d example_copies=%d relabelled=%d | calls=%d prompt_tokens=%d gen_tokens=%d model_s=%.1f",
+             ruleName as NSString, variant.name as NSString, budget, tp, fp, fn, p, r, 2 * p * r / (p + r), results.reduce(0) { $0 + $1.ownerCorrect },
              results.reduce(0) { $0 + $1.dueCorrect }, results.reduce(0) { $0 + $1.statusCorrect }, tp,
              results.reduce(0) { $0 + $1.rejected }, results.reduce(0) { $0 + $1.exampleCopies },
              results.reduce(0) { $0 + $1.reclassified }, calls, pt, gt, ms / 1000))
+allResults[ruleName] = results
+}
 if let out = flag("--out") {
     let e = JSONEncoder(); e.outputFormatting = [.prettyPrinted, .sortedKeys]
-    try e.encode(results).write(to: URL(fileURLWithPath: out))
+    if allResults.count == 1, let only = allResults.values.first { try e.encode(only).write(to: URL(fileURLWithPath: out)) }
+    else { try e.encode(allResults).write(to: URL(fileURLWithPath: out)) }
 }

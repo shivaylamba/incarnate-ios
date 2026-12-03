@@ -217,7 +217,7 @@ public enum BehaviorAnalysis {
                 guard !words(word.text).isEmpty else { return nil }
                 return word.startMs
             }.sorted()
-            if let last = spans.last?.endMs, last <= 3_000_000, !timedWords.isEmpty {
+            if let last = spans.last?.endMs, last <= 3_600_000, !timedWords.isEmpty {
                 let windowLength = 30_000
                 for start in stride(from: 0, to: last, by: 15_000) {
                     let end = min(input.durationMs ?? last, start + windowLength)

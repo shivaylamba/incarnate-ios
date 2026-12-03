@@ -5,6 +5,7 @@ import CryptoKit
 import Darwin
 @preconcurrency import FluidAudio
 import Foundation
+import os
 import Speech
 
 enum BatchSpeechProvider: String, CaseIterable, Codable, Identifiable, Sendable {
@@ -103,8 +104,37 @@ struct AudioReport: Codable, Sendable {
     let modelBytes: Int64
     let peakProcessBytes: Int64?
     let stageErrors: [String]
+    /// Speaker engine and options used, labels added by the quiet-speaker check, and the process
+    /// memory still available to the app after each stage (MB) — nil in reports from earlier builds.
+    var speakerEngine: String? = nil
+    var recoveredSpeakers: [String]? = nil
+    var stageAvailableMemoryMB: [String: Int]? = nil
 }
 
+enum SpeakerEngine: String, CaseIterable, Codable, Identifiable, Sendable {
+    case community = "Community-1 VBx"
+    case nemotron = "Nemotron 3 (whole file)"
+    var id: Self { self }
+}
+
+/// Diarization choices for a batch run. Defaults are the app's: Community-1 with the quiet-speaker check.
+struct SpeakerOptions: Codable, Sendable {
+    var engine = SpeakerEngine.community
+    /// Re-check turns that fit no speaker's voice and give them a new label (`RareSpeakerRecovery`).
+    var recoverRareSpeakers = true
+    /// "At least N speakers": a lower bound only, unlike `expectedSpeakerCount`, which is exact.
+    var minimumSpeakers: Int? = nil
+    var recovery = RareSpeakerRecovery.Config()
+}
+
+/// Memory headroom for per-stage reporting: what iOS still lets this process allocate before a jetsam
+/// kill (os_proc_available_memory). Lower after a stage means that stage holds more memory.
+enum MemoryProbe {
+    static func availableMB() -> Int? {
+        let bytes = os_proc_available_memory()
+        return bytes > 0 ? Int(bytes / 1_000_000) : nil
+    }
+}
 struct AudioAssets: Sendable {
     let directory: URL
     static let asrNames = ["Preprocessor", "Encoder", "Decoder", "JointDecision"]
@@ -195,8 +225,9 @@ struct AudioAssets: Sendable {
 
 private struct DecodedAudio {
     static let rate = 16_000.0
-    /// Longest accepted input: 50 minutes (about 190 MB of 16 kHz float samples in memory).
-    static let maximumSeconds = 3_000.0
+    /// Longest accepted input: 60 minutes (about 230 MB of 16 kHz float samples, held once and shared
+    /// by ASR and diarization; Parakeet transcribes it in overlapping chunks with global timestamps).
+    static let maximumSeconds = 3_600.0
     let samples: [Float]
     let sampleRate: Double
     let channelCount: Int
@@ -292,6 +323,94 @@ enum ReplaySpeakerUpdate: Sendable {
     case unavailable(String)
 }
 
+/// UI handle for a live microphone session: graceful stop, input level and recorded duration.
+final class MicrophoneControl: @unchecked Sendable {
+    private let lock = NSLock()
+    private var stopHandler: (@Sendable () -> Void)?
+    private var stopped = false
+    private var writer: RecordingWriter?
+
+    var level: Float { lock.withLock { writer }?.level ?? 0 }
+    var recordedSeconds: Double { lock.withLock { writer }?.seconds ?? 0 }
+    var isStopping: Bool { lock.withLock { stopped } }
+
+    func stop() {
+        let handler = lock.withLock { () -> (@Sendable () -> Void)? in
+            stopped = true
+            return stopHandler
+        }
+        handler?()
+    }
+
+    func onStop(_ handler: @escaping @Sendable () -> Void) {
+        let alreadyStopped = lock.withLock { () -> Bool in
+            stopHandler = handler
+            return stopped
+        }
+        if alreadyStopped { handler() }
+    }
+
+    func attach(_ writer: RecordingWriter?) { lock.withLock { self.writer = writer } }
+}
+
+/// Writes microphone input to a 16 kHz mono 16-bit WAV from the input tap thread.
+final class RecordingWriter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var file: AVAudioFile?
+    private let converter: AVAudioConverter
+    private let mono: AVAudioFormat
+    private let output: AVAudioFormat
+    private var frames: AVAudioFramePosition = 0
+    private var currentLevel: Float = 0
+
+    var level: Float { lock.withLock { currentLevel } }
+    var seconds: Double { lock.withLock { Double(frames) / 16_000 } }
+
+    init(url: URL, inputRate: Double) throws {
+        guard let mono = AVAudioFormat(standardFormatWithSampleRate: inputRate, channels: 1),
+              let output = AVAudioFormat(standardFormatWithSampleRate: 16_000, channels: 1),
+              let converter = AVAudioConverter(from: mono, to: output) else {
+            throw ConversationError.unavailable("Could not configure the recording format.")
+        }
+        self.mono = mono; self.output = output; self.converter = converter
+        let settings: [String: Any] = [AVFormatIDKey: kAudioFormatLinearPCM, AVSampleRateKey: 16_000, AVNumberOfChannelsKey: 1,
+                                       AVLinearPCMBitDepthKey: 16, AVLinearPCMIsFloatKey: false, AVLinearPCMIsBigEndianKey: false]
+        file = try AVAudioFile(forWriting: url, settings: settings, commonFormat: .pcmFormatFloat32, interleaved: false)
+    }
+
+    func append(_ samples: UnsafeBufferPointer<Float>) {
+        guard let base = samples.baseAddress, !samples.isEmpty else { return }
+        var power: Float = 0
+        for value in samples { power += value * value }
+        let rms = (power / Float(samples.count)).squareRoot()
+        guard let input = AVAudioPCMBuffer(pcmFormat: mono, frameCapacity: AVAudioFrameCount(samples.count)),
+              let converted = AVAudioPCMBuffer(pcmFormat: output, frameCapacity:
+                AVAudioFrameCount(Double(samples.count) * output.sampleRate / mono.sampleRate) + 64),
+              let destination = input.floatChannelData?[0] else { return }
+        input.frameLength = AVAudioFrameCount(samples.count)
+        destination.update(from: base, count: samples.count)
+        var supplied = false
+        var error: NSError?
+        _ = converter.convert(to: converted, error: &error) { _, status in
+            if supplied { status.pointee = .noDataNow; return nil }
+            supplied = true
+            status.pointee = .haveData
+            return input
+        }
+        lock.withLock {
+            currentLevel = rms
+            guard let file, converted.frameLength > 0 else { return }
+            do {
+                try file.write(from: converted)
+                frames += AVAudioFramePosition(converted.frameLength)
+            } catch {}
+        }
+    }
+
+    /// Releases the file, which finalizes the WAV header.
+    func finish() { lock.withLock { file = nil } }
+}
+
 enum AudioPipeline {
     /// The simulator has no Neural Engine, so it stays on the CPU. On a device, Core ML may use the
     /// Neural Engine, which FluidAudio uses by default for these models; fp16 on the ANE can shift
@@ -337,12 +456,13 @@ enum AudioPipeline {
     ///   20.3% to 18.3% in FluidAudio's benchmark, at roughly twice the segmentation cost.
     /// - Zero-vote re-embedding recovers short turns that were absorbed into a neighbour (#751).
     /// - Constrained assignment keeps two local speakers in one window on different clusters (#802).
-    static func diarizerConfig(threshold: Double, numSpeakers: Int?) -> OfflineDiarizerConfig {
+    static func diarizerConfig(threshold: Double, numSpeakers: Int?, minimumSpeakers: Int? = nil) -> OfflineDiarizerConfig {
         var config = OfflineDiarizerConfig.default
         config.clustering.threshold = threshold
         // A supplied count is a min/max bound, not `numSpeakers`: the bound only re-clusters when the
         // automatic count disagrees, so a correct automatic partition keeps constrained assignment.
-        config.clustering.minSpeakers = numSpeakers
+        // "At least N" sets only the lower bound, so a quiet extra person is kept rather than merged.
+        config.clustering.minSpeakers = numSpeakers ?? minimumSpeakers
         config.clustering.maxSpeakers = numSpeakers
         config.clustering.constrainedAssignment = true
         // ~13 MB per 10 s window in a batch: 32 peaks near 400 MB (jetsam risk on iPhone), 8 near 100 MB,
@@ -515,8 +635,13 @@ enum AudioPipeline {
         let samples: [Float]
     }
 
+    /// Live microphone transcription. With `recordTo`, the captured audio is also written (16 kHz mono
+    /// 16-bit WAV) straight from the input tap, independent of the live ASR's pace, so the file is complete
+    /// even when live transcription drops frames. `control.stop()` ends capture gracefully: the buffered
+    /// tail is still transcribed and the function returns normally; cancelling the task discards.
     static func microphone(assets: AudioAssets, started: @Sendable () async -> Void,
-                           update: @Sendable (ReplayUpdate) async -> Void) async throws {
+                           update: @Sendable (ReplayUpdate) async -> Void,
+                           recordTo: URL? = nil, control: MicrophoneControl? = nil) async throws {
         guard await AVAudioApplication.requestRecordPermission() else {
             throw ConversationError.unavailable("Microphone access is off. Allow it in iOS Settings to record.")
         }
@@ -541,7 +666,11 @@ enum AudioPipeline {
                   let converter = AVAudioConverter(from: mono, to: output) else {
                 throw ConversationError.unavailable("Could not configure microphone resampling.")
             }
+            let writer = try recordTo.map { try RecordingWriter(url: $0, inputRate: inputRate) }
+            control?.attach(writer)
+            defer { writer?.finish() }
             let (frames, continuation) = AsyncThrowingStream<InputFrame, Error>.makeStream(bufferingPolicy: .bufferingNewest(8))
+            control?.onStop { continuation.finish() }
             let notifications = NotificationCenter.default
             let interruption = notifications.addObserver(forName: AVAudioSession.interruptionNotification, object: session, queue: nil) { note in
                 if note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt == AVAudioSession.InterruptionType.began.rawValue {
@@ -558,6 +687,7 @@ enum AudioPipeline {
             }
             input.installTap(onBus: 0, bufferSize: AVAudioFrameCount(inputRate / 10), format: format) { buffer, when in
                 guard when.isSampleTimeValid, buffer.frameLength > 0, let channel = buffer.floatChannelData?[0] else { return }
+                writer?.append(UnsafeBufferPointer(start: channel, count: Int(buffer.frameLength)))
                 let samples = Array(UnsafeBufferPointer(start: channel, count: Int(buffer.frameLength)))
                 continuation.yield(InputFrame(sampleTime: when.sampleTime, samples: samples))
             }
@@ -625,7 +755,7 @@ enum AudioPipeline {
     }
 
     static func run(url: URL, assets: AudioAssets, synthetic: Bool, clusteringThreshold: Double, expectedSpeakerCount: Int?,
-                    wearerTemplate: [Double]?, speechProvider: BatchSpeechProvider,
+                    wearerTemplate: [Double]?, speechProvider: BatchSpeechProvider, speakerOptions: SpeakerOptions = SpeakerOptions(),
                     progress: @Sendable (String) async -> Void) async throws -> AudioReport {
         let scoped = url.startAccessingSecurityScopedResource()
         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
@@ -634,6 +764,9 @@ enum AudioPipeline {
         let audio = try DecodedAudio.read(url)
         let decode = seconds(began.duration(to: clock.now))
         let duration = Int((Double(audio.samples.count) * 1_000 / DecodedAudio.rate).rounded())
+        var stageMemory: [String: Int] = [:]
+        stageMemory["after_decode"] = MemoryProbe.availableMB()
+        var recoveredSpeakers: [String] = []
         var output: ASRResult?
         var appleOutput: [SpeechTranscriber.Result]?
         var intervals: [SpeakerInterval] = []
@@ -672,62 +805,32 @@ enum AudioPipeline {
         } else {
             failures.append("ASR: install the pinned Parakeet files in Settings.")
         }
+        // The ASR models were released when `withASR` returned; diarization loads only after that.
+        stageMemory["after_asr"] = MemoryProbe.availableMB()
         try Task.checkCancellation()
-        if assets.diarizerReady {
-            do {
-                await progress("Loading speaker models")
-                let start = clock.now
-                let tryIsolatedTurns = expectedSpeakerCount.map { (2...6).contains($0) } ?? false
-                var config = diarizerConfig(threshold: clusteringThreshold,
-                                            numSpeakers: tryIsolatedTurns ? nil : expectedSpeakerCount)
-                let manager = OfflineDiarizerManager(config: config)
-                let models = try diarizerModels(assets.diarizer)
-                manager.initialize(models: models)
-                diarizationLoad = seconds(start.duration(to: clock.now))
-                try Task.checkCancellation()
-                await progress("Clustering anonymous speakers")
-                let inference = clock.now
-                let result = try await manager.process(audio: audio.samples)
-                intervals = speakerIntervals(result, duration: duration)
-                let embedder = SpanEmbedder(manager: manager)
-                let tryAutomaticTurns = expectedSpeakerCount == nil && Set(intervals.map(\.speakerId)).count == 1
-                if tryIsolatedTurns || tryAutomaticTurns {
-                    var refined: [SpeakerInterval]?
-                    do {
-                        refined = try await refineSpeakerTurns(audio.samples, intervals: intervals, embedder: embedder,
-                                                               expectedSpeakers: expectedSpeakerCount)
-                    } catch is CancellationError { throw CancellationError() }
-                    catch { failures.append("Speaker turn clustering: \(error.localizedDescription)") }
-                    if let refined {
-                        intervals = refined
-                    } else if let expectedSpeakerCount {
-                        config.clustering.minSpeakers = expectedSpeakerCount
-                        config.clustering.maxSpeakers = expectedSpeakerCount
-                        let fallback = OfflineDiarizerManager(config: config)
-                        fallback.initialize(models: models)
-                        do {
-                            let result = try await fallback.process(audio: audio.samples)
-                            intervals = speakerIntervals(result, duration: duration)
-                        } catch is CancellationError { throw CancellationError() }
-                        catch { failures.append("Supplied speaker count: \(error.localizedDescription)") }
-                    }
-                }
-                diarization = seconds(inference.duration(to: clock.now))
-                if let wearerTemplate {
-                    do {
-                        await progress("Comparing eligible speech with local enrollment")
-                        let matched = try await wearerMatches(audio.samples, intervals: intervals,
-                                                              embedder: embedder, template: wearerTemplate)
-                        wearerSession = matched.0
-                        wearerWindows = matched.1
-                    } catch is CancellationError { throw CancellationError() }
-                    catch { failures.append("Wearer matching: \(error.localizedDescription)") }
-                }
-            } catch is CancellationError { throw CancellationError() }
-            catch { failures.append("Diarization: \(error.localizedDescription)") }
-        } else {
-            failures.append("Diarization: install the pinned speaker models in Settings.")
-        }
+        do {
+            let speakers = try await diarize(audio.samples, duration: duration, assets: assets, threshold: clusteringThreshold,
+                                             expectedSpeakerCount: expectedSpeakerCount, options: speakerOptions,
+                                             progress: progress, failures: &failures)
+            intervals = speakers.intervals
+            diarizationLoad = speakers.load
+            diarization = speakers.inference
+            recoveredSpeakers = speakers.recovered
+            if let wearerTemplate, let embedder = speakers.embedder {
+                do {
+                    await progress("Comparing eligible speech with local enrollment")
+                    let matched = try await wearerMatches(audio.samples, intervals: intervals,
+                                                          embedder: embedder, template: wearerTemplate)
+                    wearerSession = matched.0
+                    wearerWindows = matched.1
+                } catch is CancellationError { throw CancellationError() }
+                catch { failures.append("Wearer matching: \(error.localizedDescription)") }
+            } else if wearerTemplate != nil {
+                failures.append("Wearer matching needs the Community-1 speaker engine.")
+            }
+        } catch is CancellationError { throw CancellationError() }
+        catch { failures.append("Diarization: \(error.localizedDescription)") }
+        stageMemory["after_diarization"] = MemoryProbe.availableMB()
         try Task.checkCancellation()
         await progress("Aligning words and measuring behavior")
         let metricStart = clock.now
@@ -752,28 +855,160 @@ enum AudioPipeline {
             wearerWindows: wearerWindows,
             wearerSession: wearerSession,
             metricsSeconds: metricSeconds, endToEndSeconds: seconds(began.duration(to: clock.now)),
-            modelBytes: assets.totalBytes(), peakProcessBytes: peak, stageErrors: failures)
+            modelBytes: assets.totalBytes(), peakProcessBytes: peak, stageErrors: failures,
+            speakerEngine: speakerOptions.engine.rawValue + (speakerOptions.recoverRareSpeakers ? " + quiet-speaker check" : "")
+                + (speakerOptions.minimumSpeakers.map { " · at least \($0)" } ?? ""),
+            recoveredSpeakers: recoveredSpeakers, stageAvailableMemoryMB: stageMemory)
     }
 
-    private static func segments(_ output: [SpeechTranscriber.Result], duration: Int, timeline: SpeakerTimeline) -> [Segment] {
-        var segments: [Segment] = []
-        for result in output {
-            for run in result.text.runs {
-                let text = String(result.text[run.range].characters).trimmingCharacters(in: .whitespacesAndNewlines)
-                guard !text.isEmpty else { continue }
-                let span = run.audioTimeRange.flatMap { clip($0.start.seconds, $0.end.seconds, duration) }
-                let label = span.map { timeline.turnAttribution(to: $0) } ?? (nil, "word_timing_unavailable")
-                let words = BehaviorAnalysis.words(text).count == 1
-                    ? [Word(text: text, startMs: span?.startMs, endMs: span?.endMs,
-                            confidence: run.transcriptionConfidence.map(Float.init))] : []
-                var segment = Segment(id: String(format: "s%03d", segments.count + 1), speakerId: label.0,
-                                      startMs: span?.startMs, endMs: span?.endMs, rawText: text,
-                                      words: words, timestampProvenance: "apple_speech")
-                segment.qualityFlags = label.1.map { [$0] }
-                segments.append(segment)
+    /// Diarization only, for the on-device before/after sweep (`-SelfTestDiarizationSweep`): no ASR.
+    static func diarizeOnly(url: URL, assets: AudioAssets, threshold: Double, expectedSpeakerCount: Int?,
+                            options: SpeakerOptions) async throws -> (intervals: [SpeakerInterval], seconds: Double,
+                                                                       recovered: [String], notes: [String]) {
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+        let audio = try DecodedAudio.read(url)
+        let duration = Int((Double(audio.samples.count) * 1_000 / DecodedAudio.rate).rounded())
+        let clock = ContinuousClock(), start = clock.now
+        var notes: [String] = []
+        let result = try await diarize(audio.samples, duration: duration, assets: assets, threshold: threshold,
+                                       expectedSpeakerCount: expectedSpeakerCount, options: options,
+                                       progress: { _ in }, failures: &notes)
+        return (result.intervals, seconds(start.duration(to: clock.now)), result.recovered, notes)
+    }
+
+    /// Speaker intervals with the chosen engine. Community-1 path: VBx clustering, isolated-turn
+    /// refinement when a count is supplied (unchanged), then the quiet-speaker check unless an exact
+    /// count was supplied. Returns the embedder (Community-1 only) for wearer matching.
+    private static func diarize(_ samples: [Float], duration: Int, assets: AudioAssets, threshold: Double,
+                                expectedSpeakerCount: Int?, options: SpeakerOptions,
+                                progress: @Sendable (String) async -> Void, failures: inout [String]) async throws
+        -> (intervals: [SpeakerInterval], load: Double?, inference: Double?, recovered: [String], embedder: SpanEmbedder?) {
+        let clock = ContinuousClock()
+        if options.engine == .nemotron {
+            guard assets.nemotronReady else {
+                failures.append("Nemotron diarization: install the AudioModels folder that includes Nemotron3.")
+                return ([], nil, nil, [], nil)
+            }
+            await progress("Tracking speakers with Nemotron 3")
+            let start = clock.now
+            let intervals = try await nemotronIntervals(samples, assets: assets)
+            return (intervals, nil, seconds(start.duration(to: clock.now)), [], nil)
+        }
+        guard assets.diarizerReady else {
+            failures.append("Diarization: install the pinned speaker models in Settings.")
+            return ([], nil, nil, [], nil)
+        }
+        await progress("Loading speaker models")
+        let start = clock.now
+        let tryIsolatedTurns = expectedSpeakerCount.map { (2...6).contains($0) } ?? false
+        var config = diarizerConfig(threshold: threshold, numSpeakers: tryIsolatedTurns ? nil : expectedSpeakerCount,
+                                    minimumSpeakers: expectedSpeakerCount == nil ? options.minimumSpeakers : nil)
+        let manager = OfflineDiarizerManager(config: config)
+        let models = try diarizerModels(assets.diarizer)
+        manager.initialize(models: models)
+        let load = seconds(start.duration(to: clock.now))
+        try Task.checkCancellation()
+        await progress("Clustering anonymous speakers")
+        let inference = clock.now
+        let result = try await manager.process(audio: samples)
+        var intervals = speakerIntervals(result, duration: duration)
+        let embedder = SpanEmbedder(manager: manager)
+        let tryAutomaticTurns = expectedSpeakerCount == nil && Set(intervals.map(\.speakerId)).count == 1
+        if tryIsolatedTurns || tryAutomaticTurns {
+            var refined: [SpeakerInterval]?
+            do {
+                refined = try await refineSpeakerTurns(samples, intervals: intervals, embedder: embedder,
+                                                       expectedSpeakers: expectedSpeakerCount)
+            } catch is CancellationError { throw CancellationError() }
+            catch { failures.append("Speaker turn clustering: \(error.localizedDescription)") }
+            if let refined {
+                intervals = refined
+            } else if let expectedSpeakerCount {
+                config.clustering.minSpeakers = expectedSpeakerCount
+                config.clustering.maxSpeakers = expectedSpeakerCount
+                let fallback = OfflineDiarizerManager(config: config)
+                fallback.initialize(models: models)
+                do {
+                    let result = try await fallback.process(audio: samples)
+                    intervals = speakerIntervals(result, duration: duration)
+                } catch is CancellationError { throw CancellationError() }
+                catch { failures.append("Supplied speaker count: \(error.localizedDescription)") }
             }
         }
-        return segments
+        var recovered: [String] = []
+        if options.recoverRareSpeakers, expectedSpeakerCount == nil, !intervals.isEmpty {
+            do {
+                await progress("Checking for quiet speakers")
+                let candidates = RareSpeakerRecovery.turns(intervals)
+                let vectors = try await embedder.vectors(samples, spans: candidates.map(\.span))
+                let turns = zip(candidates, vectors).map {
+                    RareSpeakerRecovery.Turn(span: $0.0.span, speakerId: $0.0.speaker, vector: $0.1)
+                }
+                let recovery = RareSpeakerRecovery.recover(intervals, turns: turns, config: options.recovery)
+                intervals = recovery.intervals
+                recovered = recovery.recovered.keys.sorted()
+            } catch is CancellationError { throw CancellationError() }
+            catch { failures.append("Quiet-speaker check: \(error.localizedDescription)") }
+        }
+        return (intervals, load, seconds(inference.duration(to: clock.now)), recovered, embedder)
+    }
+
+    /// Nemotron 3 Diarization over a whole file (the streaming Sortformer used for live replay, without
+    /// the pacing clock). Arrival-ordered slots, up to 8 speakers, 10 ms frames.
+    private static func nemotronIntervals(_ samples: [Float], assets: AudioAssets) async throws -> [SpeakerInterval] {
+        guard let config = Nemotron3Config.preset(named: AudioAssets.nemotronPreset) else {
+            throw ConversationError.unavailable("Unknown Nemotron 3 preset.")
+        }
+        let models = try await Nemotron3Models.load(config: config, directory: assets.nemotron, computeUnits: computeUnits)
+        let diarizer = Nemotron3Diarizer(config: config, models: models)
+        diarizer.reset()
+        var probabilities: [Float] = []
+        var frames = 0
+        let blockSize = 16_000 * 10
+        for start in stride(from: 0, to: samples.count, by: blockSize) {
+            try Task.checkCancellation()
+            diarizer.appendAudio(Array(samples[start..<min(start + blockSize, samples.count)]))
+            for chunk in try diarizer.processBufferedAudio() {
+                probabilities += chunk.probabilities
+                frames += chunk.frameCount
+            }
+        }
+        for chunk in try diarizer.finishStream() {
+            probabilities += chunk.probabilities
+            frames += chunk.frameCount
+        }
+        return Nemotron3Diarizer.segments(probabilities: probabilities, frameCount: frames, numSpeakers: config.numSpeakers)
+            .compactMap { segment -> SpeakerInterval? in
+                let start = Int((Double(segment.startSeconds) * 1_000).rounded())
+                let end = Int((Double(segment.endSeconds) * 1_000).rounded())
+                guard end > start else { return nil }
+                return SpeakerInterval(speakerId: "S\(segment.speakerIndex + 1)", startMs: start, endMs: end,
+                                       timestampProvenance: "nemotron3_batch")
+            }
+    }
+
+    /// Apple SpeechTranscriber output goes through the same word grouping, trimming and row splitting
+    /// as Parakeet. Previously each attributed run became its own row, which broke sentences into
+    /// one-word lines and let quotes cross rows.
+    private static func segments(_ output: [SpeechTranscriber.Result], duration: Int, timeline: SpeakerTimeline) -> [Segment] {
+        var runs: [(text: String, span: MillisecondSpan?, confidence: Float?)] = []
+        for result in output {
+            for run in result.text.runs {
+                let text = String(result.text[run.range].characters)
+                let span = run.audioTimeRange.flatMap { clip($0.start.seconds, $0.end.seconds, duration) }
+                runs.append((text, span, run.transcriptionConfidence.map(Float.init)))
+            }
+            runs.append((" ", nil, nil))   // results are separate utterances
+        }
+        let fallback = output.map { String($0.text.characters) }.joined(separator: " ")
+        return ASRWordGrouping.segments(ASRWordGrouping.tokens(fromRuns: runs), timeline: timeline, fallbackText: fallback)
+            .map { segment in
+                var copy = Segment(id: segment.id, speakerId: segment.speakerId, startMs: segment.startMs, endMs: segment.endMs,
+                                   rawText: segment.rawText, words: segment.words, timestampProvenance: "apple_speech")
+                copy.qualityFlags = segment.qualityFlags
+                return copy
+            }
     }
 
     static func enrollWearer(url: URL, assets: AudioAssets) async throws -> [Double] {

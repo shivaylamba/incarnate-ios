@@ -60,6 +60,18 @@ def _sequential(lines):
 CASES["wearer-long"] = _sequential([x for pair in zip(_LONG_A, _LONG_B) for x in (("A", pair[0]), ("B", pair[1]))])
 CASES["wearer-mixed"] = _sequential([("A", _LONG_A[0]), ("B", _LONG_B[0]), ("C", _MIXED_B[0]), ("A", _LONG_A[1]),
                                    ("B", _LONG_B[1]), ("C", _MIXED_B[1]), ("A", _LONG_A[3]), ("C", _MIXED_B[2])])
+# Item 3: a third person who speaks rarely (two short turns), the case that came back as two speakers.
+CASES["three-rare"] = _sequential([
+    ("A", "Let's go through the launch plan for the pilot before the end of the week."),
+    ("B", "Sure. The prototype is ready, and the test devices arrive on Monday."),
+    ("A", "Good. I will send the schedule to the partners tomorrow morning."),
+    ("C", "Quick question, is the budget approved?"),
+    ("B", "Not yet. Finance wants the revised numbers before they sign anything."),
+    ("A", "Then I can update the numbers tonight if the vendor replies in time."),
+    ("B", "That works. I will book the room for the review on Thursday afternoon."),
+    ("C", "I can join on Thursday."),
+    ("A", "Great, let's keep the review short and focus on the open risks."),
+])
 CASES["alternating-contrast"] = [
     (start, "C" if speaker == "B" else speaker, text)
     for start, speaker, text in CASES["alternating"]

@@ -41,3 +41,39 @@ struct ReferenceTranscriptTests {
         #expect(throws: ConversationError.self) { try ReferenceTranscript.assemblyAI(Data("{\"text\":\"hi\"}".utf8)) }
     }
 }
+
+struct DeepgramReferenceTests {
+    let json = """
+    {"metadata":{},"results":{"channels":[{"alternatives":[{"transcript":"I will send it. Who owns the budget?","words":[
+     {"word":"i","punctuated_word":"I","start":0.1,"end":0.2,"speaker":0},
+     {"word":"will","punctuated_word":"will","start":0.2,"end":0.4,"speaker":0},
+     {"word":"send","punctuated_word":"send","start":0.4,"end":0.7,"speaker":0},
+     {"word":"it","punctuated_word":"it.","start":0.7,"end":0.9,"speaker":0},
+     {"word":"who","punctuated_word":"Who","start":2.0,"end":2.2,"speaker":1},
+     {"word":"owns","punctuated_word":"owns","start":2.2,"end":2.5,"speaker":1},
+     {"word":"the","punctuated_word":"the","start":2.5,"end":2.6,"speaker":1},
+     {"word":"budget","punctuated_word":"budget?","start":2.6,"end":3.0,"speaker":1}]}]}]}}
+    """
+
+    @Test func parsesDeepgramAndBuildsAConversation() throws {
+        let reference = try ReferenceTranscript.load(Data(json.utf8))
+        #expect(reference.words.count == 8)
+        #expect(reference.speakerIntervals.map(\.speakerId) == ["D0", "D1"])
+        let conversation = reference.conversation()
+        #expect(conversation.segments.map(\.rawText) == ["I will send it.", "Who owns the budget?"])
+        #expect(conversation.segments.map(\.speakerId) == ["D0", "D1"])
+    }
+
+    @Test func semanticAgreementMatchesByKindAndTime() throws {
+        let reference = try ReferenceTranscript.load(Data(json.utf8)).conversation()
+        let ours = Conversation(segments: [Segment(id: "s001", speakerId: "S1", startMs: 150, endMs: 900, rawText: "I will send it."),
+                                           Segment(id: "s002", speakerId: "S2", startMs: 2_050, endMs: 3_000, rawText: "Who owns the budget?")])
+        func f(_ kind: FindingKind, _ row: String) -> Finding { Finding(kind: kind, description: "x", evidence: [Evidence(segmentId: row, quote: "x")]) }
+        let agreement = SemanticAgreement.compare(ours: [f(.commitment, "s001"), f(.decision, "s002")], in: ours,
+                                                  reference: [f(.commitment, reference.segments[0].id), f(.openQuestion, reference.segments[1].id)],
+                                                  in: reference)
+        #expect(agreement.matched == 1)
+        #expect(agreement.byKind["commitment"] == [1, 1, 1])
+        #expect(agreement.byKind["open_question"] == [0, 1, 0])
+    }
+}

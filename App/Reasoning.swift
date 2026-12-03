@@ -45,6 +45,50 @@ struct AppleReasoning: ConversationReasoningProvider {
 
     func readiness() async -> String? { Self.availability }
 
+    /// What the system reports, read fresh on every call, with the usual cause of each state. Shown in
+    /// Settings so "not ready" on an eligible iPhone can be diagnosed without Xcode.
+    static func diagnostics() -> [(label: String, value: String)] {
+        let model = SystemLanguageModel.default
+        var rows: [(String, String)] = []
+        rows.append(("Availability", String(describing: model.availability)))
+        rows.append(("isAvailable", model.isAvailable ? "true" : "false"))
+        var info = utsname()
+        uname(&info)
+        let machine = withUnsafeBytes(of: &info.machine) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) }
+        rows.append(("Device", machine))
+        rows.append(("iOS", ProcessInfo.processInfo.operatingSystemVersionString))
+        let language = Locale.current.language
+        rows.append(("App language", Locale.preferredLanguages.first ?? language.maximalIdentifier))
+        let supported = model.supportedLanguages
+        let matches = supported.contains { $0.languageCode == language.languageCode }
+        rows.append(("Model supports this language", supported.isEmpty ? "Unknown (list empty)" : (matches ? "Yes" : "No")))
+        rows.append(("Free storage", freeStorage()))
+        rows.append(("Low Power Mode", ProcessInfo.processInfo.isLowPowerModeEnabled ? "On" : "Off"))
+        rows.append(("What to do", guidance(model.availability)))
+        return rows
+    }
+
+    static func guidance(_ availability: SystemLanguageModel.Availability) -> String {
+        switch availability {
+        case .available:
+            return "Ready."
+        case .unavailable(.deviceNotEligible):
+            return "This iPhone cannot run Apple Intelligence. Use Qwen3 (local) instead."
+        case .unavailable(.appleIntelligenceNotEnabled):
+            return "Turn on Settings > Apple Intelligence & Siri > Apple Intelligence."
+        case .unavailable(.modelNotReady):
+            return "Eligible and enabled, but the model is still downloading or being prepared. Keep the iPhone on Wi-Fi and power with 7 GB+ free, make the iPhone and Siri languages the same supported language, then reopen this screen. Settings > Apple Intelligence & Siri shows the download status."
+        @unknown default:
+            return "Unknown state reported by iOS; use Qwen3 (local) meanwhile."
+        }
+    }
+
+    private static func freeStorage() -> String {
+        let values = try? URL.documentsDirectory.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey])
+        guard let bytes = values?.volumeAvailableCapacityForImportantUsage else { return "Unknown" }
+        return "\(bytes / 1_000_000_000) GB"
+    }
+
     func analyze(chunk: TranscriptChunk, options: ReasoningOptions) async throws -> ChunkFindings {
         let model = SystemLanguageModel.default
         let instructions = Instructions(SemanticPrompt.instructions)

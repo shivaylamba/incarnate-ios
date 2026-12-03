@@ -37,9 +37,12 @@ public enum ASRWordGrouping {
     public static func words(_ tokens: [ASRToken], speech: [MillisecondSpan] = []) -> [GroupedWord] {
         var pieces: [(text: String, span: MillisecondSpan?, confidence: Float?)] = []
         for token in tokens {
-            let text = token.text.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !text.isEmpty, !["<blank>", "<pad>", "<s>", "</s>"].contains(text) else { continue }
-            if token.text.first?.isWhitespace == true || pieces.isEmpty {
+            // SentencePiece marks a word start with "▁" (U+2581); FluidAudio's TDT path turns it into a
+            // space, other paths may not. Either one starts a new word.
+            let startsWord = token.text.first.map { $0.isWhitespace || $0 == "\u{2581}" } ?? false
+            let text = token.text.replacingOccurrences(of: "\u{2581}", with: " ").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !text.isEmpty, !["<blank>", "<pad>", "<s>", "</s>", "<unk>"].contains(text) else { continue }
+            if startsWord || pieces.isEmpty {
                 pieces.append((text, token.span, token.confidence))
                 continue
             }
@@ -56,7 +59,7 @@ public enum ASRWordGrouping {
             pieces.append((last.text + text, span, confidence))
         }
         let activity = MillisecondSpan.union(speech)
-        return pieces.map { piece in
+        return pieces.flatMap(splitGlued).map { piece in
             guard let original = piece.span else {
                 return GroupedWord(word: Word(text: piece.text, confidence: piece.confidence), trimmed: false)
             }
@@ -114,6 +117,50 @@ public enum ASRWordGrouping {
         }
         flush()
         return segments
+    }
+
+    /// Splits a word that ran into the next one at sentence punctuation ("Friday.We" -> "Friday." "We"),
+    /// sharing its time span by character count. Decimals ("3.5") and abbreviations inside a word
+    /// followed by a lowercase letter ("e.g") are left alone.
+    static func splitGlued(_ piece: (text: String, span: MillisecondSpan?, confidence: Float?))
+        -> [(text: String, span: MillisecondSpan?, confidence: Float?)] {
+        let characters = Array(piece.text)
+        var cuts: [Int] = []
+        for index in characters.indices.dropFirst().dropLast() where ".?!,;:".contains(characters[index]) {
+            let before = characters[index - 1], after = characters[index + 1]
+            if before.isLetter, after.isLetter, after.isUppercase || ",;:".contains(characters[index]) { cuts.append(index + 1) }
+        }
+        guard !cuts.isEmpty else { return [piece] }
+        var parts: [String] = []
+        var start = 0
+        for cut in cuts { parts.append(String(characters[start..<cut])); start = cut }
+        parts.append(String(characters[start...]))
+        guard let span = piece.span else { return parts.map { ($0, nil, piece.confidence) } }
+        var result: [(text: String, span: MillisecondSpan?, confidence: Float?)] = []
+        var offset = 0
+        for part in parts {
+            let from = span.startMs + span.length * offset / characters.count
+            offset += part.count
+            let to = span.startMs + span.length * offset / characters.count
+            result.append((part, MillisecondSpan(from, max(from + 1, to)), piece.confidence))
+        }
+        return result
+    }
+
+    /// Apple SpeechTranscriber runs (text with an optional time range) as tokens: a run that starts
+    /// with whitespace, or follows one that ended with whitespace, starts a new word.
+    public static func tokens(fromRuns runs: [(text: String, span: MillisecondSpan?, confidence: Float?)]) -> [ASRToken] {
+        var previousEndedWithSpace = true
+        return runs.compactMap { run in
+            guard !run.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                if !run.text.isEmpty { previousEndedWithSpace = true }
+                return nil
+            }
+            let startsWord = previousEndedWithSpace || run.text.first?.isWhitespace == true
+            previousEndedWithSpace = run.text.last?.isWhitespace == true
+            let trimmed = run.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            return ASRToken(text: startsWord ? " " + trimmed : trimmed, span: run.span, confidence: run.confidence)
+        }
     }
 
     static func isPunctuation(_ text: String) -> Bool {

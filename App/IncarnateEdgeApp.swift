@@ -1270,7 +1270,7 @@ struct Workbench: View {
                     BarMark(x: .value("Count", entry.count), y: .value("Phrase", entry.phrase))
                         .annotation(position: .trailing) { Text("\(entry.count)").font(.caption2) }
                 }
-                .chartYAxis { AxisMarks { _ in AxisValueLabel() } }
+                .chartYAxis { AxisMarks(values: .automatic) { _ in AxisValueLabel() } }
                 .frame(height: CGFloat(entries.count) * 24 + 20)
             }
         }

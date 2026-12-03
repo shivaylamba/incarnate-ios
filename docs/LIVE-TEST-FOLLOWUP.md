@@ -140,7 +140,23 @@ Caveat: the rules were derived from false positives in **both** the main and hel
 
 **Chunking and sub-one-minute analysis.** Run with `--budget 400` and `--budget 250` (about one minute of speech), compared with the app's 1,700:
 
-Measurement running; results will be added here.
+Held-out gold set, scored with the first v2.3 candidate rules in both rows, so the comparison is like for like:
+
+| Chunk budget | TP | FP | FN | Model calls | Prompt tokens | Generated tokens |
+| --- | --- | --- | --- | --- | --- | --- |
+| 1,700 (app default) | 19 | 8 | 3 | 60 | 6,877 | 5,318 |
+| 400 (~1.5–2 min of speech) | 19 | 7 | 3 | 140 | 14,246 | 5,257 |
+
+What this shows:
+- **Quality held** with 400-token chunks.
+- **Cost:** model calls more than doubled, and prompt tokens doubled, because every chunk re-sends the instructions. Generated tokens were unchanged.
+- On the phone, prompt processing is the cheaper part of the work, so roughly 1–2-minute chunks look viable for showing results while a meeting is still going. That still needs a phone timing to confirm.
+
+Not measured: the 400-token run on the main set (including the long-input case) was stopped at the two-hour job limit, and the 250-token (about 1 minute) runs did not start. To repeat:
+```
+.build/release/extract-eval 4b-v2 --budget 250 --gold Fixtures/HeldOutGold.json
+.build/release/extract-eval 4b-v2 --budget 250 --include-long
+```
 
 ## 7. Word and phrase frequency
 

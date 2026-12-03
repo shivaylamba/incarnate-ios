@@ -4,11 +4,11 @@ import Foundation
 import UIKit
 
 /// Records 16 kHz mono WAV into the private recordings folder for the batch pipeline.
-/// Stops automatically at 50 minutes, the pipeline's input limit. Keeps recording with the screen
+/// Stops automatically at 60 minutes, the pipeline's input limit. Keeps recording with the screen
 /// locked (UIBackgroundModes audio) and keeps the screen awake while the record sheet is open.
 @MainActor
 final class DemoRecorder: ObservableObject {
-    static let limit: TimeInterval = 3_000
+    static let limit: TimeInterval = 3_600
 
     @Published private(set) var isRecording = false
     @Published private(set) var elapsed: TimeInterval = 0

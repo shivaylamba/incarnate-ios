@@ -417,7 +417,7 @@ struct RecordSheet: View {
                     .padding(.horizontal)
                 Text(recorder.isRecording
                      ? "Listening… Put the phone between the speakers."
-                     : "Records up to 50 minutes, even with the screen locked. Everything stays on this iPhone.")
+                     : "Records up to 60 minutes, even with the screen locked. Everything stays on this iPhone.")
                     .font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
                 VStack(spacing: 8) {
                     Text("How many people are talking?").font(.footnote).foregroundStyle(.secondary)

@@ -318,8 +318,10 @@ final class DemoStore: ObservableObject {
             guard !report.conversation.segments.isEmpty else {
                 throw ConversationError.invalid("No speech was recognised. Try again closer to the speakers.")
             }
+            let quiet = (report.recoveredSpeakers ?? []).isEmpty ? []
+                : ["Found \(report.recoveredSpeakers!.count) quiet speaker(s) who spoke only briefly; check the speaker labels."]
             await finish(conversation: report.conversation, behavior: report.behavior, source: source,
-                         audioFile: url.lastPathComponent, notes: report.stageErrors)
+                         audioFile: url.lastPathComponent, notes: report.stageErrors + quiet)
         } catch is CancellationError {
             processing = nil
             try? FileManager.default.removeItem(at: url)

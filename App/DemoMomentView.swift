@@ -14,6 +14,9 @@ struct MomentView: View {
     @State private var showTranscript = false
     @State private var expanded: Set<String> = []
     @State private var confirmDelete = false
+    @State private var exactWords = false
+    @State private var phraseLength = 1
+    @State private var wordSpeaker: String?
 
     private var moment: Moment? { store.moments.first { $0.id == momentID } }
 
@@ -26,6 +29,7 @@ struct MomentView: View {
                         people(moment)
                         keyPoints(moment)
                         howItWent(moment)
+                        frequentWords(moment)
                         transcript(moment)
                         footer(moment)
                     }
@@ -206,13 +210,17 @@ struct MomentView: View {
     }
 
     @ViewBuilder private func playButton(_ segment: Segment?, _ moment: Moment) -> some View {
-        if let segment, let start = segment.startMs, let url = store.audioURL(for: moment) {
-            Button { player.play(url, from: start, to: segment.endMs, segment: segment.id) } label: {
-                Image(systemName: player.playingSegment == segment.id ? "stop.circle.fill" : "play.circle.fill")
+        if let segment { playButton(id: segment.id, startMs: segment.startMs, endMs: segment.endMs, moment) }
+    }
+
+    @ViewBuilder private func playButton(id: String, startMs: Int?, endMs: Int?, _ moment: Moment) -> some View {
+        if let start = startMs, let url = store.audioURL(for: moment) {
+            Button { player.play(url, from: start, to: endMs, segment: id) } label: {
+                Image(systemName: player.playingSegment == id ? "stop.circle.fill" : "play.circle.fill")
                     .font(.title2).foregroundStyle(Color.accentColor)
             }
             .buttonStyle(.plain)
-            .accessibilityLabel(player.playingSegment == segment.id ? "Stop" : "Play this moment")
+            .accessibilityLabel(player.playingSegment == id ? "Stop" : "Play this moment")
         }
     }
 
@@ -238,6 +246,8 @@ struct MomentView: View {
         }
     }
 
+    /// Readable speaker turns (rows of one person merged, punctuation tidied) by default; "Exact words"
+    /// shows the raw rows, which are what disfluency and filler counts use.
     private func transcript(_ moment: Moment) -> some View {
         VStack(alignment: .leading, spacing: 12) {
             Button { withAnimation { showTranscript.toggle() } } label: {
@@ -249,22 +259,79 @@ struct MomentView: View {
             }
             .buttonStyle(.plain)
             if showTranscript {
+                Picker("Transcript", selection: $exactWords) {
+                    Text("Readable").tag(false)
+                    Text("Exact words").tag(true)
+                }
+                .pickerStyle(.segmented)
                 VStack(alignment: .leading, spacing: 14) {
-                    ForEach(moment.conversation.segments) { segment in
-                        HStack(alignment: .top, spacing: 10) {
-                            Avatar(name: moment.name(segment.speakerId), color: DemoStyle.color(for: segment.speakerId, in: moment), size: 26)
-                            VStack(alignment: .leading, spacing: 2) {
-                                HStack(spacing: 6) {
-                                    Text(moment.name(segment.speakerId)).font(.caption.weight(.semibold))
-                                    if let start = segment.startMs {
-                                        Text(String(format: "%d:%02d", start / 60_000, start / 1_000 % 60))
-                                            .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
-                                    }
-                                }
-                                Text(segment.rawText).textSelection(.enabled)
+                    if exactWords {
+                        ForEach(moment.conversation.segments) { segment in
+                            transcriptRow(speaker: segment.speakerId, startMs: segment.startMs, text: segment.rawText, moment: moment) {
+                                playButton(segment, moment)
                             }
-                            Spacer(minLength: 0)
-                            playButton(segment, moment)
+                        }
+                    } else {
+                        ForEach(TranscriptFormatting.turns(moment.conversation)) { turn in
+                            transcriptRow(speaker: turn.speakerId, startMs: turn.startMs, text: turn.text, moment: moment) {
+                                playButton(id: turn.id, startMs: turn.startMs, endMs: turn.endMs, moment)
+                            }
+                        }
+                    }
+                }
+                .card()
+            }
+        }
+    }
+
+    private func transcriptRow<Trailing: View>(speaker: String?, startMs: Int?, text: String, moment: Moment,
+                                               @ViewBuilder trailing: () -> Trailing) -> some View {
+        HStack(alignment: .top, spacing: 10) {
+            Avatar(name: moment.name(speaker), color: DemoStyle.color(for: speaker, in: moment), size: 26)
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 6) {
+                    Text(moment.name(speaker)).font(.caption.weight(.semibold))
+                    if let startMs {
+                        Text(String(format: "%d:%02d", startMs / 60_000, startMs / 1_000 % 60))
+                            .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                    }
+                }
+                Text(text).textSelection(.enabled)
+            }
+            Spacer(minLength: 0)
+            trailing()
+        }
+    }
+
+    /// The person's most frequent words or phrases, punctuation removed and function words hidden.
+    @ViewBuilder private func frequentWords(_ moment: Moment) -> some View {
+        let entries = WordFrequency.counts(moment.conversation, length: phraseLength, speaker: wordSpeaker,
+                                           hideCommon: true, minimumCount: 2, limit: 8)
+        if !moment.conversation.segments.isEmpty {
+            VStack(alignment: .leading, spacing: 12) {
+                sectionTitle("Most used words", detail: nil)
+                VStack(alignment: .leading, spacing: 12) {
+                    Picker("Length", selection: $phraseLength) {
+                        Text("Words").tag(1)
+                        Text("Phrases").tag(2)
+                        Text("3 words").tag(3)
+                    }
+                    .pickerStyle(.segmented)
+                    if moment.speakers.count > 1 {
+                        Picker("Person", selection: $wordSpeaker) {
+                            Text("Everyone").tag(nil as String?)
+                            ForEach(moment.speakers, id: \.self) { Text(moment.name($0)).tag(Optional($0)) }
+                        }
+                    }
+                    if entries.isEmpty {
+                        Text("Nothing was said at least twice.").font(.subheadline).foregroundStyle(.secondary)
+                    }
+                    ForEach(entries) { entry in
+                        HStack(spacing: 10) {
+                            Text(entry.phrase).frame(width: 120, alignment: .leading).lineLimit(1)
+                            ProgressView(value: Double(entry.count), total: Double(entries.first?.count ?? 1))
+                                .tint(.accentColor)
+                            Text("\(entry.count)").font(.subheadline.monospacedDigit()).foregroundStyle(.secondary)
                         }
                     }
                 }

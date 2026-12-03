@@ -64,3 +64,45 @@ struct WordGroupingTests {
         #expect(rows.map(\.rawText) == ["hello there"])
     }
 }
+
+struct ReadabilityTests {
+    @Test func sentencePieceMarkerStartsAWord() {
+        let words = ASRWordGrouping.words([ASRToken(text: "\u{2581}pi", span: MillisecondSpan(0, 100)),
+                                           ASRToken(text: "lot", span: MillisecondSpan(100, 200)),
+                                           ASRToken(text: "\u{2581}report", span: MillisecondSpan(200, 500))])
+        #expect(words.map(\.word.text) == ["pilot", "report"])
+    }
+
+    @Test func wordsGluedAtSentencePunctuationAreSplit() {
+        let words = ASRWordGrouping.words([ASRToken(text: " Friday.We", span: MillisecondSpan(0, 900)),
+                                           ASRToken(text: " 3.5", span: MillisecondSpan(900, 1_000)),
+                                           ASRToken(text: " e.g.", span: MillisecondSpan(1_000, 1_100))])
+        #expect(words.map(\.word.text) == ["Friday.", "We", "3.5", "e.g."])
+        #expect(words[0].word.endMs == words[1].word.startMs)
+    }
+
+    @Test func appleRunsBecomeWordsNotRows() {
+        let runs: [(text: String, span: MillisecondSpan?, confidence: Float?)] = [
+            ("I", MillisecondSpan(0, 100), nil), (" will", MillisecondSpan(100, 300), nil),
+            (" send", MillisecondSpan(300, 500), nil), (" it", MillisecondSpan(500, 600), nil), (".", nil, nil)]
+        let tokens = ASRWordGrouping.tokens(fromRuns: runs)
+        let timeline = SpeakerTimeline([SpeakerInterval(speakerId: "S1", startMs: 0, endMs: 1_000)])
+        let rows = ASRWordGrouping.segments(tokens, timeline: timeline, fallbackText: "")
+        #expect(rows.count == 1)
+        #expect(rows.first?.rawText == "I will send it.")
+    }
+
+    @Test func turnsMergeRowsAndKeepRawText() {
+        let conversation = Conversation(segments: [
+            Segment(id: "s001", speakerId: "S1", startMs: 0, endMs: 2_000, rawText: "so um i think we should go"),
+            Segment(id: "s002", speakerId: "S1", startMs: 2_500, endMs: 4_000, rawText: "with the blue one ."),
+            Segment(id: "s003", speakerId: "S2", startMs: 4_200, endMs: 5_000, rawText: "agreed"),
+        ])
+        let turns = TranscriptFormatting.turns(conversation)
+        #expect(turns.count == 2)
+        #expect(turns[0].text == "So um I think we should go with the blue one.")
+        #expect(turns[0].segmentIds == ["s001", "s002"])
+        #expect(turns[1].text == "Agreed.")
+        #expect(conversation.segments[0].rawText == "so um i think we should go")
+    }
+}

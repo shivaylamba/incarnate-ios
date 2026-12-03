@@ -217,6 +217,21 @@ public struct SemanticReport: Codable, Sendable {
     public let failures: [String]
 }
 
+/// Validation rules that enforce the extraction prompts' own definitions. `standard` is what the app
+/// uses; `none` reproduces the v2.2 validator for before/after measurement.
+public struct SemanticRules: OptionSet, Sendable {
+    public let rawValue: Int
+    public init(rawValue: Int) { self.rawValue = rawValue }
+    /// A question is not a commitment, decision or objective; an open question must be a question and
+    /// not already answered; a commitment must be first-person; "someone should" / "who will" lines
+    /// without an owner are not action items.
+    public static let definitions = SemanticRules(rawValue: 1)
+    /// A decision whose cited rows are all cited by a commitment restates that promise.
+    public static let redundantDecisions = SemanticRules(rawValue: 2)
+    public static let standard: SemanticRules = [.definitions, .redundantDecisions]
+    public static let none: SemanticRules = []
+}
+
 public enum SemanticPipeline {
     /// Merges a general extraction pass with passes specialised for some kinds. A specialised pass
     /// sees a definition and example for its kind, so when a general-pass finding of another kind
@@ -297,7 +312,8 @@ public enum SemanticPipeline {
         return chunks
     }
 
-    public static func validated(_ finding: Finding, in chunk: TranscriptChunk, speakers: Set<String>) -> Finding? {
+    public static func validated(_ finding: Finding, in chunk: TranscriptChunk, speakers: Set<String>,
+                                 rules: SemanticRules = .standard) -> Finding? {
         func whitespace(_ text: String) -> String { text.split(whereSeparator: \.isWhitespace).joined(separator: " ") }
         // A commitment is a speaker's own promise. When the cited rows carry speaker IDs, its owner
         // must be one of those speakers; an ownerless or third-party "commitment" is rejected.
@@ -333,6 +349,7 @@ public enum SemanticPipeline {
         // ("I said I'd write it, but I won't") is a retraction and is kept.
         if finding.kind == .commitment, finding.status == .open || finding.status == .uncertain,
            isRefusal(finding.evidence.map(\.quote).joined(separator: " ")) { return nil }
+        if rules.contains(.definitions), !satisfiesDefinition(finding, rows: citedRows) { return nil }
         guard !whitespace(finding.description).isEmpty, !finding.evidence.isEmpty,
               finding.ownerSpeakerId.map(speakers.contains) ?? true,
               finding.evidence.allSatisfy({ evidence in
@@ -357,6 +374,53 @@ public enum SemanticPipeline {
 
     private static func words(_ text: String) -> [String] {
         text.lowercased().replacingOccurrences(of: "\u{2019}", with: "'").split { !$0.isLetter && $0 != "'" }.map(String.init)
+    }
+
+    /// The prompts' definitions, checked against the cited rows (measured on the host harness; see
+    /// docs/EVALUATION.md "v2.3 rules"):
+    /// - commitments, decisions and objectives are statements, so a finding whose every cited row is a
+    ///   question ("Who is going to review the checklist?") is rejected;
+    /// - a commitment is the speaker's own promise, so at least one quote must be first-person;
+    /// - an open question must be a question (a "?" or an interrogative opening) and not resolved;
+    /// - an action item with no owner that only cites "someone should…" or a non-request question
+    ///   ("Who will…?") has no assignee, which the action-item definition excludes.
+    static func satisfiesDefinition(_ finding: Finding, rows: [TranscriptTurn]) -> Bool {
+        let quotes = finding.evidence.map(\.quote).joined(separator: " ")
+        let rowTexts = rows.map(\.text)
+        let allQuestions = !rowTexts.isEmpty && rowTexts.allSatisfy(isQuestion)
+        switch finding.kind {
+        case .commitment:
+            return !allQuestions && isFirstPerson(quotes)
+        case .decision, .objective:
+            return !allQuestions
+        case .openQuestion:
+            guard finding.status != .resolved else { return false }
+            return rowTexts.isEmpty || rowTexts.contains(where: isQuestion)
+        case .actionItem:
+            guard finding.ownerSpeakerId == nil else { return true }
+            let w = words(quotes)
+            if w.contains(where: ["someone", "somebody", "anyone", "anybody"].contains) && !isRequest(quotes) { return false }
+            return !(allQuestions && !isRequest(quotes))
+        }
+    }
+
+    /// A "?" or an interrogative first word ("who", "did", "can", ...).
+    public static func isQuestion(_ text: String) -> Bool {
+        if text.contains("?") { return true }
+        guard let first = words(text).first else { return false }
+        return ["who", "what", "when", "where", "why", "how", "which", "whose", "do", "does", "did", "is", "are",
+                "was", "were", "can", "could", "should", "would", "will", "shall", "have", "has"].contains(first)
+            && !text.trimmingCharacters(in: .whitespaces).hasSuffix(".")
+    }
+
+    /// Drops decisions whose cited rows are all cited by a commitment (e.g. "the analysis will be done
+    /// Tuesday" for a speaker who moved their own deadline). Returns the kept findings and the count dropped.
+    static func droppingRedundantDecisions(_ findings: [Finding]) -> ([Finding], Int) {
+        let promised = Set(findings.filter { $0.kind == .commitment }.flatMap { $0.evidence.map(\.segmentId) })
+        let kept = findings.filter { finding in
+            finding.kind != .decision || !finding.evidence.allSatisfy { promised.contains($0.segmentId) }
+        }
+        return (kept, findings.count - kept.count)
     }
 
     /// True when the text refuses ("I won't", "I'd rather not", "I'm not doing that") and promises nothing.
@@ -439,6 +503,7 @@ public enum SemanticPipeline {
     }
 
     public static func run(_ conversation: Conversation, provider: any ConversationReasoningProvider,
+                           rules: SemanticRules = .standard,
                            progress: @Sendable (Int, Int) async -> Void = { _, _ in }) async throws -> SemanticReport {
         if let reason = await provider.readiness() { throw ConversationError.unavailable(reason) }
         let clock = ContinuousClock()
@@ -480,7 +545,7 @@ public enum SemanticPipeline {
                 }
             }
             for candidate in response?.findings ?? [] {
-                guard let finding = validated(candidate, in: chunk, speakers: speakers) else {
+                guard let finding = validated(candidate, in: chunk, speakers: speakers, rules: rules) else {
                     rejected += 1
                     if citesUnknownSegment(candidate, in: chunk) { exampleCopies += 1 }
                     continue
@@ -502,12 +567,13 @@ public enum SemanticPipeline {
             if try await analyze(chunk, remainingSplits: 3, path: String(index + 1)) { complete += 1 }
             await progress(index + 1, chunks.count)
         }
-        let deduplicated = droppingDuplicateRelabels(findings)
+        let relabels = droppingDuplicateRelabels(findings)
+        let (deduplicated, redundant) = rules.contains(.redundantDecisions) ? droppingRedundantDecisions(relabels) : (relabels, 0)
         let (kept, merged) = reconcilingRequests(deduplicated, segments: conversation.segments)
         let relabelled = kept.filter { $0.validation == reclassifiedMarker }.count
         return SemanticReport(model: provider.modelName, findings: kept, chunksProcessed: complete,
                               chunksFailed: chunks.count - complete,
-                              rejectedFindings: rejected + findings.count - deduplicated.count,
+                              rejectedFindings: rejected + findings.count - relabels.count + redundant,
                               exampleCopies: exampleCopies, reclassified: relabelled, mergedFindings: merged,
                               seconds: seconds(start.duration(to: clock.now)), failures: failures)
     }

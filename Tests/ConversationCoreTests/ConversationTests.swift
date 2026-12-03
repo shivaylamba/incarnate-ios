@@ -68,7 +68,8 @@ struct ConversationTests {
 
     @Test func evidenceValidationAndStableDeduplication() async throws {
         let input = Conversation(segments: [Segment(id: "s001", speakerId: "A", rawText: "I will send the report Friday.")])
-        let report = try await SemanticPipeline.run(input, provider: TestProvider())
+        // Evidence mechanics only; the definition rules are covered in DefinitionRuleTests.
+        let report = try await SemanticPipeline.run(input, provider: TestProvider(), rules: .none)
         #expect(report.chunksProcessed == 1)
         #expect(report.rejectedFindings == 3)
         #expect(report.findings.count == 1)

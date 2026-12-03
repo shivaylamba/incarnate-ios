@@ -21,7 +21,11 @@ import UIKit
 ///   `-SelfTestSoakMinutes N` then loops audio + extraction for N minutes (run unplugged for battery data).
 /// Every 30 s the run samples thermal state, battery, available memory and the current stage. Network
 /// reachability is recorded throughout, and any URLSession request made in the process is logged.
-/// - Reference transcripts: Documents/SelfTest/<name>.assemblyai.json, scored for WER, DER, timing and fillers.
+/// - Reference transcripts: Documents/SelfTest/<name>.assemblyai.json or <name>.deepgram.json, scored for WER,
+///   DER, missed speakers, timing and fillers. `-SelfTestReferenceSemantics` also extracts findings from the
+///   reference transcript with the first verified GGUF and reports agreement with ours.
+/// - `-SelfTestDiarizationSweep` diarizes each clip with gold under several speaker settings (baseline,
+///   quiet-speaker check, thresholds 0.5/0.7, "at least" gold count, Nemotron) and records DER and missed speakers.
 /// - Audio models: the installed copy, else Documents/AudioModels (installed through the normal checked path).
 /// - Transcript gold: Documents/SelfTest/*Gold.json, else the bundled Transcript, HeldOut and DeviceRegression gold sets.
 /// - Audio: Documents/SelfTest/<name>.wav with <name>.gold.json from scripts/make-audio-fixtures.py.
@@ -100,7 +104,21 @@ enum SelfTest {
         var expectedSpeakers: Int?
         var diarizationErrorWithGoldSpeakerCount: DiarizationError?
         var wearerSummary: String?
+        var speakerCoverage: SpeakerCoverage?
+        var recoveredSpeakers: [String]?
+        var stageAvailableMemoryMB: [String: Int]?
+        var references: [String: ReferenceScore] = [:]
+        var referenceAgreement: [String: SemanticAgreement] = [:]
+        var sweep: [SweepRow] = []
         var error: String?
+    }
+    struct SweepRow: Encodable {
+        let setting: String
+        let diarizationError: DiarizationError?
+        let coverage: SpeakerCoverage?
+        let recovered: [String]
+        let seconds: Double?
+        let error: String?
     }
     struct Sample: Encodable {
         let seconds: Double
@@ -428,19 +446,52 @@ enum SelfTest {
                                                         words: report.conversation.segments.flatMap(\.words))
                 }
                 run.trace = try? TraceSize.measure(report.conversation)
-                let referenceURL = wav.deletingPathExtension().appendingPathExtension("assemblyai.json")
-                if FileManager.default.fileExists(atPath: referenceURL.path) {
-                    do {
-                        let reference = try ReferenceTranscript.assemblyAI(Data(contentsOf: referenceURL))
-                        run.assemblyAI = ReferenceScore.score(reference: reference, conversation: report.conversation)
-                    } catch { run.stageErrors.append("AssemblyAI reference: \(error.localizedDescription)") }
-                }
                 run.stageErrors = report.stageErrors
+                run.recoveredSpeakers = report.recoveredSpeakers
+                run.stageAvailableMemoryMB = report.stageAvailableMemoryMB
+                if let gold {
+                    run.speakerCoverage = SpeakerCoverage.measure(reference: gold.speakerIntervals,
+                                                                  prediction: report.conversation.speakerIntervals)
+                }
+                for service in ["assemblyai", "deepgram"] {
+                    let referenceURL = wav.deletingPathExtension().appendingPathExtension("\(service).json")
+                    guard FileManager.default.fileExists(atPath: referenceURL.path) else { continue }
+                    do {
+                        let reference = try ReferenceTranscript.load(Data(contentsOf: referenceURL))
+                        let score = ReferenceScore.score(reference: reference, conversation: report.conversation)
+                        run.references[service] = score
+                        if service == "assemblyai" { run.assemblyAI = score }
+                        log.add(String(format: "  vs %@: WER %@ (no fillers %@), DER %@, missed speakers %@, median start error %@ ms",
+                                       service, score.wordError.rate.map { String(format: "%.2f", $0) } ?? "-",
+                                       score.wordErrorWithoutFillers.rate.map { String(format: "%.2f", $0) } ?? "-",
+                                       score.diarizationError?.rate.map { String(format: "%.2f", $0) } ?? "-",
+                                       score.speakerCoverage.map { $0.missedSpeakers.isEmpty ? "none" : $0.missedSpeakers.joined(separator: ",") } ?? "-",
+                                       score.medianStartErrorMs.map(String.init) ?? "-"))
+                        if info.arguments.contains("-SelfTestReferenceSemantics"), let first = verified.first {
+                            monitor.stage = "reference semantics \(name) \(service)"
+                            let gguf = GGUFReasoning(asset: GGUFAsset(url: first.1, variant: first.0))
+                            do {
+                                try await gguf.load()
+                                let referenceConversation = reference.conversation()
+                                let ours = try await SemanticPipeline.run(report.conversation, provider: gguf)
+                                let theirs = try await SemanticPipeline.run(referenceConversation, provider: gguf)
+                                let agreement = SemanticAgreement.compare(ours: ours.findings, in: report.conversation,
+                                                                          reference: theirs.findings, in: referenceConversation)
+                                run.referenceAgreement[service] = agreement
+                                log.add("  findings vs \(service) transcript: \(agreement.matched) matched, \(agreement.ours) ours, \(agreement.reference) from reference")
+                            } catch { run.stageErrors.append("Reference semantics (\(service)): \(error.localizedDescription)") }
+                            await gguf.unload()
+                        }
+                    } catch { run.stageErrors.append("\(service) reference: \(error.localizedDescription)") }
+                }
                 run.asrLoadSeconds = report.asrLoadSeconds; run.asrSeconds = report.asrSeconds
                 run.diarizationLoadSeconds = report.diarizationLoadSeconds; run.diarizationSeconds = report.diarizationSeconds
                 run.peakProcessMB = report.peakProcessBytes.map { Int($0 / 1_000_000) }
                 results.audio[index] = run
                 save()
+                if let coverage = run.speakerCoverage, !coverage.missedSpeakers.isEmpty {
+                    log.add("  missed speakers: \(coverage.missedSpeakers.joined(separator: ", "))")
+                }
                 log.add(String(format: "  WER=%@ DER=%@ speakers %d/%d %.1fs%@",
                                run.wordError?.rate.map { String(format: "%.2f", $0) } ?? "-",
                                run.diarizationError?.rate.map { String(format: "%.2f", $0) } ?? "-",
@@ -453,11 +504,41 @@ enum SelfTest {
                                    timing.goldWPM.map { String(format: "%.0f", $0) } ?? "-", timing.longestWordMs ?? 0))
                 }
                 if let summary = run.wearerSummary { log.add("  wearer: \(summary)") }
-                if let reference = run.assemblyAI {
-                    log.add(String(format: "  vs AssemblyAI: WER %@, median start error %@ ms, fillers %d/%d",
-                                   reference.wordError.rate.map { String(format: "%.2f", $0) } ?? "-",
-                                   reference.medianStartErrorMs.map(String.init) ?? "-",
-                                   reference.recoveredFillers, reference.referenceFillers))
+                // Item 3 before/after: diarization only, several speaker settings, same clip and gold.
+                if info.arguments.contains("-SelfTestDiarizationSweep"), let gold, let count = run.goldSpeakers {
+                    var settings: [(String, Double, Int?, SpeakerOptions)] = []
+                    var baseline = SpeakerOptions(); baseline.recoverRareSpeakers = false
+                    settings.append(("community 0.60 (before)", 0.6, nil, baseline))
+                    settings.append(("community 0.60 + quiet-speaker check", 0.6, nil, SpeakerOptions()))
+                    settings.append(("community 0.50 + check", 0.5, nil, SpeakerOptions()))
+                    settings.append(("community 0.70 + check", 0.7, nil, SpeakerOptions()))
+                    var atLeast = SpeakerOptions(); atLeast.minimumSpeakers = count
+                    settings.append(("community 0.60 at least \(count)", 0.6, nil, atLeast))
+                    settings.append(("community 0.60 exactly \(count)", 0.6, count, baseline))
+                    var nemotron = SpeakerOptions(); nemotron.engine = .nemotron
+                    settings.append(("nemotron 3", 0.6, nil, nemotron))
+                    for (label, threshold, exact, options) in settings {
+                        monitor.stage = "diarization sweep \(name) \(label)"
+                        do {
+                            let result = try await AudioPipeline.diarizeOnly(url: wav, assets: assets, threshold: threshold,
+                                                                             expectedSpeakerCount: exact, options: options)
+                            let row = SweepRow(setting: label,
+                                               diarizationError: try? Evaluation.diarizationError(reference: gold.speakerIntervals, prediction: result.intervals),
+                                               coverage: SpeakerCoverage.measure(reference: gold.speakerIntervals, prediction: result.intervals),
+                                               recovered: result.recovered, seconds: result.seconds,
+                                               error: result.notes.isEmpty ? nil : result.notes.joined(separator: "; "))
+                            run.sweep.append(row)
+                            log.add(String(format: "  sweep %@: DER %@, speakers %d/%d, missed %@", label,
+                                           row.diarizationError?.rate.map { String(format: "%.3f", $0) } ?? "-",
+                                           row.coverage?.predictedSpeakers ?? 0, count,
+                                           row.coverage.map { $0.missedSpeakers.isEmpty ? "none" : $0.missedSpeakers.joined(separator: ",") } ?? "-"))
+                        } catch {
+                            run.sweep.append(SweepRow(setting: label, diarizationError: nil, coverage: nil, recovered: [],
+                                                      seconds: nil, error: error.localizedDescription))
+                        }
+                        results.audio[index] = run
+                        save()
+                    }
                 }
                 // R-5: the same clip with the gold speaker count, to measure what "Expected speakers" buys.
                 if info.arguments.contains("-SelfTestCompareExpectedSpeakers"), expected == nil, let gold, let count = run.goldSpeakers {

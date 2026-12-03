@@ -42,7 +42,7 @@ fi
 echo "==> Pushing fixtures to Documents/SelfTest"
 for gold in Fixtures/*Gold.json; do copy_to "$gold" "SelfTest/$(basename "$gold")"; done
 if [[ -d .local/AudioFixtures ]]; then
-  for f in .local/AudioFixtures/*.wav .local/AudioFixtures/*.gold.json .local/AudioFixtures/*.assemblyai.json; do
+  for f in .local/AudioFixtures/*.wav .local/AudioFixtures/*.gold.json .local/AudioFixtures/*.assemblyai.json .local/AudioFixtures/*.deepgram.json; do
     if [[ -f "$f" ]]; then copy_to "$f" "SelfTest/$(basename "$f")"; fi
   done
 else

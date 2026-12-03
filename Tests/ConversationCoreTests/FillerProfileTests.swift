@@ -25,7 +25,53 @@ struct FillerProfileTests {
         #expect(candidate.latestPer100 > candidate.priorPer100)
         profile.review("you know", as: .dismissed)
         #expect(profile.candidates.first { $0.phrase == "you know" }?.review == .dismissed)
-        #expect(profile.candidates.first { $0.phrase == "topic" }?.review == nil)
-        #expect(profile.candidates.contains { $0.phrase == "i mean well" && !$0.seeded })
+        // Repeated content words and arbitrary phrases are no longer candidates without filler-like use.
+        #expect(!profile.candidates.contains { $0.phrase == "topic" })
+        #expect(!profile.candidates.contains { $0.phrase == "i mean well" })
+    }
+
+    @Test func classifiesFillerAndLegitimateUse() {
+        func usage(_ text: String, _ phrase: String) -> FillerUsage.Usage {
+            let tokens = FillerUsage.tokens(Segment(id: "s", speakerId: "A", rawText: text))
+            let words = phrase.split(separator: " ").map(String.init)
+            let start = tokens.indices.first { i in i + words.count <= tokens.count && tokens[i..<(i + words.count)].map(\.word) == words }!
+            return FillerUsage.classify(tokens, start: start, length: words.count)
+        }
+        #expect(usage("I like the blue one.", "like") == .legitimate)
+        #expect(usage("It looks like rain.", "like") == .legitimate)
+        #expect(usage("It was, like, five people.", "like") == .filler)
+        #expect(usage("You know that we ship Friday.", "you know") == .legitimate)
+        #expect(usage("We ship Friday, you know?", "you know") == .filler)
+        #expect(usage("I mean, it works.", "i mean") == .filler)
+        #expect(usage("I mean it.", "i mean") == .legitimate)
+        #expect(usage("Thanks so much.", "so") == .legitimate)
+        #expect(usage("So, what now?", "so") == .filler)
+        #expect(usage("We launch Friday, right?", "right") == .filler)
+        #expect(usage("That's the right answer.", "right") == .legitimate)
+        #expect(usage("What kind of plan is it?", "kind of") == .legitimate)
+        #expect(usage("Um, okay.", "um") == .filler)
+    }
+
+    @Test func discoversPersonalPhrasesBeyondTheList() throws {
+        var profile = FillerProfile()
+        profile.minimumWords = 50
+        for index in 1...3 {
+            // "at the end of the day" style personal tic, said in filler positions; "budget" is topic vocabulary.
+            let mine = "Okay, to be fair, the budget is fine. The budget, to be fair, needs work. "
+                + "We can ship, to be fair, on Friday. I like the budget plan and the budget review."
+            let theirs = "The budget is late. The budget review is Monday. Send the budget please."
+            try profile.add(Conversation(segments: [Segment(id: "a", speakerId: "A", rawText: mine),
+                                                    Segment(id: "b", speakerId: "B", rawText: theirs)]),
+                            confirmedSpeaker: "A", sourceKey: "\(index)")
+        }
+        let candidates = profile.candidates
+        let personal = try #require(candidates.first { $0.phrase == "to be fair" })
+        #expect(personal.discovered)
+        #expect(personal.fillerUses >= 6 && personal.legitimateUses == 0)
+        #expect(!personal.fillerExamples.isEmpty)
+        #expect((personal.relativeToOthers ?? 0) >= 2)
+        #expect(!candidates.contains { $0.phrase == "budget" })   // others say it as often: topic, not filler
+        let like = try #require(candidates.first { $0.phrase == "like" })
+        #expect(like.legitimateUses == 3 && like.fillerUses == 0 && !like.discovered)
     }
 }

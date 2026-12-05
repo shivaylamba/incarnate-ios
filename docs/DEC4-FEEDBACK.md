@@ -88,7 +88,7 @@ scripts/device-selftest.sh -- -SelfTestOnly audio -SelfTestASRCompare
   plus extraction time and model load. "Copy build details" puts all of it on the clipboard for test reports.
 * **Progressive display:** see above.
 * **Redundant inference:** a 3-pass variant (commitments + action items merged, decisions + objectives merged,
-  open questions alone) was measured against the 5-pass default. RESULTS_3PASS
+  open questions alone) is being measured against the 5-pass default; results will be added here.
 * **Model loading:** the GGUF model is loaded once per analysis and unloaded afterwards (unchanged). Load time
   is shown in Settings.
 
@@ -153,4 +153,4 @@ scripts/device-selftest.sh -- -SelfTestOnly audio -SelfTestASRCompare
 
 ## Reference baseline vs on-device model
 
-BASELINE_SECTION
+Being measured (large-model reference vs on-device Qwen3 4B, before/after rules, on the synthetic gold sets); results will be added here.

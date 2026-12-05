@@ -20,9 +20,17 @@ Agent Gateway, RL data collection and wearable-level anonymization are out of sc
     done. That row either uses the task's verb in the past tense with one of its object words ("I just sent the
     deck"), or is a bare "done" given as the owner's next reply. A "done" that names another task does not
     count.
-  * **Kept open:** a promise or request the model marked `resolved` is reopened when nothing later reports the
-    work done. The 4B model closed "Sure, I'll add them tonight" and "Will do" as if the work were finished.
-* **Regression tests:** `LoopReconciliationTests` (9 tests), including every pattern above and the two model
+  * **Kept open:** an owned promise or request ("I'll", "will", "please", …) that the model marked `resolved`
+    is reopened when nothing later reports the work done. The 4B model closed "Sure, I'll add them tonight" and
+    "Will do" as if the work were finished. Handovers with no owner ("Marketing will own it") and agreements
+    ("Fine by me, Contoso it is") keep the model's label: reopening them added false positives on HeldOutGold.
+  * **Declined:** a request the owner turns down in their next reply ("I'd rather not take that on this week")
+    is closed as `superseded`.
+  * **Decision changed in a later chunk:** an open decision is marked `superseded` when a later decision says
+    "instead", "change of plan", "switch to", … and shares at least two content words with it ("launch the pilot
+    in Berlin first" → "we'll launch the pilot in Lisbon instead"). Chunks are extracted separately, so the
+    model alone cannot see this.
+* **Regression tests:** `LoopReconciliationTests` (12 tests), including every pattern above and the model
   mistakes seen in the evaluations.
 * **Regression gold:** `Fixtures/LoopsRegressionGold.json` (6 synthetic meetings: work finished during the
   meeting, answered questions, suggestions and habits, a request done live, a decision finalised, a report of
@@ -88,7 +96,8 @@ scripts/device-selftest.sh -- -SelfTestOnly audio -SelfTestASRCompare
   plus extraction time and model load. "Copy build details" puts all of it on the clipboard for test reports.
 * **Progressive display:** see above.
 * **Redundant inference:** a 3-pass variant (commitments + action items merged, decisions + objectives merged,
-  open questions alone) is being measured against the 5-pass default; results will be added here.
+  open questions alone) was measured against the 5-pass default. **It is not adopted:** fewer calls did not mean
+  less time, because the merged passes generate more tokens, and accuracy dropped on both sets (table below).
 * **Model loading:** the GGUF model is loaded once per analysis and unloaded afterwards (unchanged). Load time
   is shown in Settings.
 

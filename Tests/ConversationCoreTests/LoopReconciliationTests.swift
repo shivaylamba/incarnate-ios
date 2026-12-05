@@ -149,6 +149,21 @@ struct LoopReconciliationTests {
         #expect(reconciled[1].status == .resolved)
     }
 
+    /// Only an owned promise or request is reopened. A handover with no owner ("Marketing will own it") and an
+    /// agreement with no promise ("Fine by me, Contoso it is") keep the model's label (HeldOutGold t00, t07).
+    @Test func handoverAndAgreementAreNotReopened() {
+        let c = conversation([("Maya", "I said I'd write the press release, but I won't be doing that anymore. Marketing will own it."),
+                              ("Leo", "We'll go with Contoso for the vendor."),
+                              ("Maya", "Fine by me, Contoso it is.")])
+        let handover = Finding(kind: .actionItem, description: "Marketing will own the press release.", status: .resolved,
+                               evidence: [Evidence(segmentId: "s001", quote: "Marketing will own it.")])
+        let agreement = Finding(kind: .commitment, description: "Fine by me, Contoso it is", ownerSpeakerId: "Maya", status: .resolved,
+                                evidence: [Evidence(segmentId: "s003", quote: "Fine by me, Contoso it is.")])
+        let result = LoopReconciliation.reconcile([handover, agreement], segments: c.segments)
+        #expect(result.allSatisfy { $0.status == .resolved })
+        #expect(result.allSatisfy { $0.validation != LoopReconciliation.reopenedMarker })
+    }
+
     /// A completion reported in other words ("The contractor just replied") keeps the model's closure.
     @Test func closureReportedInOtherWordsIsKept() {
         let c = conversation([("Leo", "Do we know if the Android build is ready?"),

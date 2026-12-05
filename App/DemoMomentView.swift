@@ -126,15 +126,30 @@ struct MomentView: View {
 
     private func keyPoints(_ moment: Moment) -> some View {
         VStack(alignment: .leading, spacing: 14) {
-            sectionTitle("Key points", detail: moment.findings.isEmpty ? nil : "\(moment.findings.count)")
-            if moment.findings.isEmpty {
-                Text("No decisions, follow-ups or open questions were found in this conversation.")
+            let outstanding = moment.findings.count - moment.closedFindings.count
+            sectionTitle("Key points", detail: outstanding == 0 ? nil : "\(outstanding)")
+            if outstanding == 0 {
+                Text(moment.findings.isEmpty ? "No decisions, follow-ups or open questions were found in this conversation."
+                                             : "Nothing was left open: everything raised was settled during the conversation.")
                     .foregroundStyle(.secondary).card()
             }
             group(moment, "Decisions", "checkmark.seal.fill", .green, [.decision])
             group(moment, "Follow-ups", "arrow.turn.down.right", .blue, [.actionItem, .commitment])
             group(moment, "Open questions", "questionmark.bubble.fill", .orange, [.openQuestion])
             group(moment, "Goals", "target", .purple, [.objective])
+            if !moment.closedFindings.isEmpty {
+                DisclosureGroup("Settled during the conversation (\(moment.closedFindings.count))") {
+                    VStack(alignment: .leading, spacing: 0) {
+                        ForEach(Array(moment.closedFindings.enumerated()), id: \.offset) { index, finding in
+                            if index > 0 { Divider().padding(.vertical, 8) }
+                            item(finding, moment, followUp: false)
+                        }
+                    }
+                    .padding(.top, 8)
+                }
+                .font(.subheadline)
+                .card()
+            }
         }
     }
 
@@ -176,7 +191,9 @@ struct MomentView: View {
                         if let due = finding.dueText { pill(due, .gray) }
                         if finding.status == .uncertain { pill("Conditional", .orange) }
                         if finding.status == .superseded { pill("Changed later", .gray) }
-                        if finding.status == .resolved { pill("Resolved", .green) }
+                        if finding.status == .resolved {
+                            pill(finding.kind == .openQuestion ? "Answered" : "Done in the meeting", .green)
+                        }
                     }
                     .font(.caption).foregroundStyle(.secondary)
                 }
@@ -344,6 +361,7 @@ struct MomentView: View {
         VStack(alignment: .leading, spacing: 8) {
             Label("Analysed on this iPhone in \(Int(moment.processingSeconds.rounded())) s\(moment.model.map { " with \($0)" } ?? ""). Nothing was uploaded.",
                   systemImage: "lock.shield")
+            Text("Build \(BuildInfo.summary)")
             if !moment.notes.isEmpty {
                 DisclosureGroup("Processing notes") {
                     ForEach(moment.notes, id: \.self) { Text($0).frame(maxWidth: .infinity, alignment: .leading) }
@@ -358,6 +376,11 @@ struct MomentView: View {
             ShareLink(item: moment.summary) { Image(systemName: "square.and.arrow.up") }
             Menu {
                 Button("Rename", systemImage: "pencil") { newName = moment.title; editingTitle = true }
+                Button("Analyze again", systemImage: "arrow.clockwise") { store.reanalyze(moment) }
+                    .disabled(store.isBusy)
+                if let audio = store.audioURL(for: moment) {
+                    ShareLink(item: audio) { Label("Export audio", systemImage: "waveform") }
+                }
                 Button("Delete", systemImage: "trash", role: .destructive) { confirmDelete = true }
             } label: { Image(systemName: "ellipsis.circle") }
         }

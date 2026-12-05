@@ -38,7 +38,10 @@ struct Moment: Codable, Identifiable, Sendable {
         return speaker
     }
 
-    func findings(_ kinds: Set<FindingKind>) -> [Finding] { findings.filter { kinds.contains($0.kind) } }
+    /// Items still outstanding at the end of the conversation (open, or open under a condition).
+    func findings(_ kinds: Set<FindingKind>) -> [Finding] { findings.filter { kinds.contains($0.kind) && $0.status.isSurfaced } }
+    /// Items done, answered or replaced during the conversation itself.
+    var closedFindings: [Finding] { findings.filter { !$0.status.isSurfaced } }
 
     static func title(for findings: [Finding], conversation: Conversation) -> String {
         for kind in [FindingKind.decision, .objective, .actionItem, .commitment, .openQuestion] {
@@ -303,7 +306,27 @@ final class DemoStore: ObservableObject {
         try? directory.setResourceValues(excluded)
     }
 
-    private func runAudio(url: URL, source: Moment.Source, expectedSpeakers: Int?) async {
+    /// Runs the whole analysis again on a saved conversation: from its audio when it has some, else from
+    /// its transcript. The conversation keeps its place, title and speaker names.
+    func reanalyze(_ moment: Moment) {
+        guard processing == nil else { return }
+        if let url = audioURL(for: moment) {
+            guard speechReady else {
+                message = "The speech models aren't installed yet, so audio can't be analysed. See Settings."
+                return
+            }
+            processing = Processing(step: 0, detail: nil, started: Date(), hasAudio: true)
+            work = Task { await runAudio(url: url, source: moment.source, expectedSpeakers: nil, replacing: moment) }
+        } else {
+            processing = Processing(step: 3, detail: nil, started: Date(), hasAudio: false)
+            work = Task {
+                await finish(conversation: moment.conversation, behavior: moment.behavior, source: moment.source,
+                             audioFile: moment.audioFile, notes: [], replacing: moment)
+            }
+        }
+    }
+
+    private func runAudio(url: URL, source: Moment.Source, expectedSpeakers: Int?, replacing: Moment? = nil) async {
         do {
             let report = try await AudioPipeline.run(url: url, assets: Self.audioAssets, synthetic: false,
                                                      clusteringThreshold: 0.6, expectedSpeakerCount: expectedSpeakers,
@@ -321,15 +344,16 @@ final class DemoStore: ObservableObject {
             let quiet = (report.recoveredSpeakers ?? []).isEmpty ? []
                 : ["Found \(report.recoveredSpeakers!.count) quiet speaker(s) who spoke only briefly; check the speaker labels."]
             await finish(conversation: report.conversation, behavior: report.behavior, source: source,
-                         audioFile: url.lastPathComponent, notes: report.stageErrors + quiet)
+                         audioFile: url.lastPathComponent, notes: report.stageErrors + quiet, replacing: replacing)
         } catch is CancellationError {
             processing = nil
-            try? FileManager.default.removeItem(at: url)
+            // A cancelled first analysis leaves nothing behind; a cancelled re-analysis keeps the recording.
+            if replacing == nil { try? FileManager.default.removeItem(at: url) }
         } catch { fail(error) }
     }
 
     private func finish(conversation: Conversation, behavior: BehaviorReport?, source: Moment.Source,
-                        audioFile: String?, notes: [String]) async {
+                        audioFile: String?, notes: [String], replacing: Moment? = nil) async {
         processing?.step = 3
         guard let variant = chosenVariant else {
             fail(ConversationError.unavailable("No language model is installed. Open Settings to add one."))
@@ -345,15 +369,20 @@ final class DemoStore: ObservableObject {
             let semantic = try await SemanticPipeline.run(conversation, provider: gguf)
             await gguf.unload()
             let started = processing?.started ?? Date()
-            let moment = Moment(id: UUID(), createdAt: Date(), title: Moment.title(for: semantic.findings, conversation: conversation),
+            let moment = Moment(id: replacing?.id ?? UUID(), createdAt: replacing?.createdAt ?? Date(),
+                                title: replacing?.title ?? Moment.title(for: semantic.findings, conversation: conversation),
                                 source: source, audioFile: audioFile, conversation: conversation, findings: semantic.findings,
-                                behavior: behavior, speakerNames: [:], completed: [], model: variant.name,
+                                behavior: behavior, speakerNames: replacing?.speakerNames ?? [:], completed: [], model: variant.name,
                                 processingSeconds: Date().timeIntervalSince(started),
                                 notes: notes + semantic.failures)
-            moments.insert(moment, at: 0)
+            if let index = moments.firstIndex(where: { $0.id == moment.id }) {
+                moments[index] = moment
+            } else {
+                moments.insert(moment, at: 0)
+                openMoment = moment.id
+            }
             save(moment)
             processing = nil
-            openMoment = moment.id
         } catch is CancellationError {
             await gguf.unload()
             processing = nil

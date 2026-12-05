@@ -34,7 +34,7 @@ func grammar(kinds: [FindingKind], compact: Bool = false) -> String {
 
 // MARK: - Variants
 
-enum Pass: Sendable { case baseline, qwen3Commitment, focused(FindingKind), focusedV2(FindingKind) }
+enum Pass: Sendable { case baseline, qwen3Commitment, focused(FindingKind), focusedV2(FindingKind), mergedV2([FindingKind]) }
 
 struct Variant: Sendable {
     let name: String
@@ -60,11 +60,86 @@ let variants: [String: Variant] = [
     // Research-based v2: per-kind passes with shared rules, transcript-first layout (cacheable prefix).
     "4b-v2": Variant(name: "4b-v2", passes: FindingKind.allCases.map(Pass.focusedV2), thinkPrefill: false, filterByPass: true),
     "4b-v2-compact": Variant(name: "4b-v2-compact", passes: FindingKind.allCases.map(Pass.focusedV2), thinkPrefill: false, filterByPass: true, compactJSON: true),
+    // Three passes per chunk instead of five: decisions, objectives and open questions share one pass.
+    "4b-v2-3pass": Variant(name: "4b-v2-3pass", passes: [.focusedV2(.actionItem), .focusedV2(.commitment),
+                                                         .mergedV2([.decision, .objective, .openQuestion])],
+                           thinkPrefill: false, filterByPass: true),
     "1.7b-v2": Variant(name: "1.7b-v2", passes: FindingKind.allCases.map(Pass.focusedV2), thinkPrefill: true, filterByPass: true),
     "1.7b-focused": Variant(name: "1.7b-focused", passes: FindingKind.allCases.map(Pass.focused), thinkPrefill: true, filterByPass: true),
 ]
 
 // MARK: - Server provider
+
+/// An OpenAI-compatible chat-completions endpoint (`--openai-base URL --openai-model ID`), used to measure a
+/// large commercial model as the reference baseline on the synthetic gold sets. JSON-schema structured output.
+struct OpenAICompatible: Sendable {
+    let base: URL
+    let model: String
+
+    static func schema(_ kinds: [FindingKind]) -> [String: Any] {
+        let nullableString: [String: Any] = ["anyOf": [["type": "string"], ["type": "null"]]]
+        let evidence: [String: Any] = ["type": "object", "additionalProperties": false, "required": ["segmentId", "quote"],
+                                       "properties": ["segmentId": ["type": "string"], "quote": ["type": "string"]]]
+        let finding: [String: Any] = [
+            "type": "object", "additionalProperties": false,
+            "required": ["kind", "description", "ownerSpeakerId", "dueText", "status", "evidence"],
+            "properties": ["kind": ["type": "string", "enum": kinds.map(\.rawValue)], "description": ["type": "string"],
+                           "ownerSpeakerId": nullableString, "dueText": nullableString,
+                           "status": ["type": "string", "enum": ["open", "resolved", "superseded", "uncertain"]],
+                           "evidence": ["type": "array", "items": evidence]]]
+        return ["type": "object", "additionalProperties": false, "required": ["findings"],
+                "properties": ["findings": ["type": "array", "items": finding]]]
+    }
+
+    func complete(messages: (system: String, user: String), kinds: [FindingKind], maxTokens: Int, stats: Stats) async throws -> ChunkFindings {
+        var request = URLRequest(url: base.appendingPathComponent("chat/completions"))
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        // The environment's proxy injects the real credential for this host; this value is a placeholder.
+        request.setValue("Bearer \(ProcessInfo.processInfo.environment["OPENAI_COMPATIBLE_API_KEY"] ?? "placeholder")",
+                         forHTTPHeaderField: "Authorization")
+        request.timeoutInterval = 600
+        let body: [String: Any] = [
+            "model": model, "temperature": 0, "max_tokens": max(maxTokens, 16_384),
+            "messages": [["role": "system", "content": messages.system], ["role": "user", "content": messages.user]],
+            "response_format": ["type": "json_schema", "json_schema": ["name": "findings", "strict": true, "schema": Self.schema(kinds)]],
+        ]
+        request.httpBody = try JSONSerialization.data(withJSONObject: body)
+        let clock = ContinuousClock(), start = clock.now
+        var lastError: Error = ConversationError.invalid("no response")
+        for attempt in 0..<3 {
+            do {
+                let (data, response) = try await URLSession.shared.data(for: request)
+                guard (response as? HTTPURLResponse)?.statusCode == 200,
+                      let json = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+                      let choice = (json["choices"] as? [[String: Any]])?.first,
+                      let message = choice["message"] as? [String: Any],
+                      let content = message["content"] as? String else {
+                    throw ConversationError.invalid("bad response \(String(decoding: data.prefix(300), as: UTF8.self))")
+                }
+                if ProcessInfo.processInfo.environment["EXTRACT_EVAL_RAW"] != nil {
+                    FileHandle.standardError.write(Data("RAW \(kinds.map(\.rawValue)) finish=\(choice["finish_reason"] ?? "-"): \(content)\n".utf8))
+                }
+                // Reasoning models can spend the whole output budget thinking; let the pipeline split the chunk.
+                if choice["finish_reason"] as? String == "length" { throw ReasoningError.outputLimit }
+                let usage = json["usage"] as? [String: Any]
+                await stats.add(prompt: usage?["prompt_tokens"] as? Int ?? 0, predicted: usage?["completion_tokens"] as? Int ?? 0,
+                                ms: seconds(start.duration(to: clock.now)) * 1_000)
+                // Some models wrap JSON in prose or fences; take the outermost object.
+                guard let open = content.firstIndex(of: "{"), let close = content.lastIndex(of: "}") else {
+                    throw ConversationError.invalid("no JSON in response")
+                }
+                return try JSONDecoder().decode(ChunkFindings.self, from: Data(content[open...close].utf8))
+            } catch ReasoningError.outputLimit {
+                throw ReasoningError.outputLimit
+            } catch {
+                lastError = error
+                try await Task.sleep(for: .seconds(Double(2 << attempt)))
+            }
+        }
+        throw lastError
+    }
+}
 
 struct ServerProvider: ConversationReasoningProvider {
     let modelName: String
@@ -73,6 +148,7 @@ struct ServerProvider: ConversationReasoningProvider {
     let server: URL
     let variant: Variant
     let stats: Stats
+    var openAI: OpenAICompatible? = nil
 
     func readiness() async -> String? { nil }
 
@@ -86,6 +162,12 @@ struct ServerProvider: ConversationReasoningProvider {
             case .qwen3Commitment: (messages, kinds) = (try SemanticPrompt.qwen3Messages(for: chunk), FindingKind.allCases)
             case .focused(let k): (messages, kinds) = (try SemanticPrompt.qwenMessages(for: chunk, kind: k), [k])
             case .focusedV2(let k): (messages, kinds) = (try SemanticPrompt.focusedV2Messages(for: chunk, kind: k), [k])
+            case .mergedV2(let ks): (messages, kinds) = (try SemanticPrompt.focusedV2Messages(for: chunk, kinds: ks), ks)
+            }
+            if let openAI {
+                findings += try await openAI.complete(messages: messages, kinds: kinds, maxTokens: options.maximumOutputTokens, stats: stats)
+                    .findings.filter { kinds.contains($0.kind) }
+                continue
             }
             let prefill = variant.thinkPrefill ? "<think>\n\n</think>\n\n" : ""
             let prompt = "<|im_start|>system\n\(messages.system)<|im_end|>\n<|im_start|>user\n\(messages.user)<|im_end|>\n<|im_start|>assistant\n\(prefill)"
@@ -222,6 +304,32 @@ func score(_ c: GoldCase, _ found: [Finding]) -> (tp: Int, fp: Int, fn: Int, own
     return (tp, found.count - used.count, fn, owner, due, status, missed)
 }
 
+/// The product view (team feedback, 4 Dec 2026): only items still open at the end are surfaced. Gold items
+/// with status resolved or superseded must not be surfaced; predictions closed by the pipeline are ignored.
+/// `closedSurfaced` counts false positives that are items the conversation already closed.
+func scoreSurfaced(_ c: GoldCase, _ found: [Finding]) -> (tp: Int, fp: Int, fn: Int, closedSurfaced: Int, missed: [String]) {
+    let predictions = found.filter { $0.status.isSurfaced }
+    let open = c.gold.filter { $0.status == "open" || $0.status == "uncertain" }
+    let closed = c.gold.filter { !($0.status == "open" || $0.status == "uncertain") }
+    var used = Set<Int>(), tp = 0, fn = 0, missed: [String] = []
+    for g in open.sorted(by: { ($0.optional ?? false ? 1 : 0) < ($1.optional ?? false ? 1 : 0) }) {
+        let ids = Set(g.evidenceIds)
+        if let i = predictions.indices.first(where: { !used.contains($0) && predictions[$0].kind.rawValue == g.kind
+                && !ids.isDisjoint(with: predictions[$0].evidence.map(\.segmentId)) }) {
+            used.insert(i)
+            if g.optional != true { tp += 1 }
+        } else if g.optional != true {
+            fn += 1
+            missed.append("\(g.kind): \(g.description)")
+        }
+    }
+    let unmatched = predictions.indices.filter { !used.contains($0) }
+    let closedSurfaced = unmatched.filter { i in
+        closed.contains { $0.kind == predictions[i].kind.rawValue && !Set($0.evidenceIds).isDisjoint(with: predictions[i].evidence.map(\.segmentId)) }
+    }.count
+    return (tp, unmatched.count, fn, closedSurfaced, missed)
+}
+
 // MARK: - Main
 
 let args = Array(CommandLine.arguments.dropFirst())
@@ -239,14 +347,16 @@ let cases = try JSONDecoder().decode([GoldCase].self, from: Data(contentsOf: gol
 
 let stats = Stats()
 let budget = flag("--budget").flatMap(Int.init) ?? 1_700
-let provider = CachedProvider(base: ServerProvider(modelName: variant.name, inputBudget: budget, server: server,
-                                                    variant: variant, stats: stats), cache: ResponseCache())
-// Rule sets scored from the same model responses: the v2.2 validator, then the current one.
-let ruleSets: [(String, SemanticRules)] = args.contains("--compare-rules") ? [("v2.2-rules", .none), ("v2.3-rules", .standard)]
-                                                                         : [("v2.3-rules", .standard)]
+let openAI = flag("--openai-base").flatMap(URL.init(string:)).map { OpenAICompatible(base: $0, model: flag("--openai-model") ?? "") }
+let provider = CachedProvider(base: ServerProvider(modelName: openAI.map { $0.model } ?? variant.name, inputBudget: budget, server: server,
+                                                    variant: variant, stats: stats, openAI: openAI), cache: ResponseCache())
+// Rule sets scored from the same model responses: the v2.3 validator, then the current one (v2.4).
+let ruleSets: [(String, SemanticRules)] = args.contains("--compare-rules") ? [("v2.3-rules", .v23), ("v2.4-rules", .standard)]
+                                                                         : [("v2.4-rules", .standard)]
 var allResults: [String: [CaseResult]] = [:]
 for (ruleName, rules) in ruleSets {
 var results: [CaseResult] = []
+var surfacedTotals = [0, 0, 0, 0]
 for c in cases {
     let clock = ContinuousClock(); let start = clock.now
     var found: [Finding] = []; var rejected = 0; var failed = 0; var failures: [String] = []
@@ -258,6 +368,9 @@ for c in cases {
         copies = report.exampleCopies; relabelled = report.reclassified
     } catch { failures = ["import/run: \(error.localizedDescription)"] }
     let s = score(c, found)
+    let surfaced = scoreSurfaced(c, found)
+    surfacedTotals[0] += surfaced.tp; surfacedTotals[1] += surfaced.fp; surfacedTotals[2] += surfaced.fn
+    surfacedTotals[3] += surfaced.closedSurfaced
     let r = CaseResult(id: c.id, tp: s.tp, fp: s.fp, fn: s.fn, ownerCorrect: s.owner, dueCorrect: s.due, statusCorrect: s.status,
                        rejected: rejected, chunksFailed: failed, exampleCopies: copies, reclassified: relabelled, seconds: seconds(start.duration(to: clock.now)),
                        predictions: found.map { "\($0.kind.rawValue) | \($0.description) | owner=\($0.ownerSpeakerId ?? "-") due=\($0.dueText ?? "-") status=\($0.status.rawValue) | \($0.evidence.map(\.segmentId).joined(separator: ","))" },
@@ -273,6 +386,10 @@ print(String(format: "TOTAL[%@] %@ budget=%d tp=%d fp=%d fn=%d precision=%.3f re
              results.reduce(0) { $0 + $1.dueCorrect }, results.reduce(0) { $0 + $1.statusCorrect }, tp,
              results.reduce(0) { $0 + $1.rejected }, results.reduce(0) { $0 + $1.exampleCopies },
              results.reduce(0) { $0 + $1.reclassified }, calls, pt, gt, ms / 1000))
+let (stp, sfp, sfn) = (surfacedTotals[0], surfacedTotals[1], surfacedTotals[2])
+let sp = stp + sfp > 0 ? Double(stp) / Double(stp + sfp) : .nan, sr = stp + sfn > 0 ? Double(stp) / Double(stp + sfn) : .nan
+print(String(format: "SURFACED[%@] %@ tp=%d fp=%d fn=%d precision=%.3f recall=%.3f f1=%.3f | closed items surfaced=%d",
+             ruleName as NSString, (openAI?.model ?? variant.name) as NSString, stp, sfp, sfn, sp, sr, 2 * sp * sr / (sp + sr), surfacedTotals[3]))
 allResults[ruleName] = results
 }
 if let out = flag("--out") {

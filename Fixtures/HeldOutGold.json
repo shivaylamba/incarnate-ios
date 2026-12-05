@@ -25,7 +25,8 @@
      "s010"
     ],
     "status": "resolved",
-    "optional": false
+    "optional": false,
+    "note": "Answered within the conversation: closed, not surfaced (team requirement, 4 Dec 2026)."
    },
    {
     "kind": "commitment",
@@ -340,7 +341,8 @@
      "s004"
     ],
     "status": "resolved",
-    "optional": false
+    "optional": false,
+    "note": "Answered within the conversation: closed, not surfaced (team requirement, 4 Dec 2026)."
    },
    {
     "kind": "open_question",

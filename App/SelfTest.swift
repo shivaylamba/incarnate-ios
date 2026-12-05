@@ -24,6 +24,9 @@ import UIKit
 /// - Reference transcripts: Documents/SelfTest/<name>.assemblyai.json or <name>.deepgram.json, scored for WER,
 ///   DER, missed speakers, timing and fillers. `-SelfTestReferenceSemantics` also extracts findings from the
 ///   reference transcript with the first verified GGUF and reports agreement with ours.
+/// - `-SelfTestASRCompare` also transcribes each clip with Apple SpeechTranscriber and scores Parakeet, Apple
+///   and any AssemblyAI/Deepgram reference against Documents/SelfTest/<name>.reference.txt (human-verified
+///   text you write or correct by hand), the synthetic gold text, and each other.
 /// - `-SelfTestDiarizationSweep` diarizes each clip with gold under several speaker settings (baseline,
 ///   quiet-speaker check, thresholds 0.5/0.7, "at least" gold count, Nemotron) and records DER and missed speakers.
 /// - Audio models: the installed copy, else Documents/AudioModels (installed through the normal checked path).
@@ -110,6 +113,10 @@ enum SelfTest {
         var references: [String: ReferenceScore] = [:]
         var referenceAgreement: [String: SemanticAgreement] = [:]
         var sweep: [SweepRow] = []
+        /// `-SelfTestASRCompare`: Parakeet vs Apple SpeechTranscriber vs the commercial references, each scored
+        /// against the human-verified `<name>.reference.txt` when present, else the fixture's gold text.
+        var asrComparison: ASRComparison?
+        var appleTranscript: String?
         var error: String?
     }
     struct SweepRow: Encodable {
@@ -253,7 +260,7 @@ enum SelfTest {
             model: machine(), system: info.operatingSystemVersionString,
             physicalMemoryMB: Int(info.physicalMemory / 1_000_000), availableMemoryMBAtStart: availableMB,
             thermalState: "\(info.thermalState.rawValue)", lowPowerMode: info.isLowPowerModeEnabled,
-            appBuild: Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "?"))
+            appBuild: BuildInfo.summary))
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         encoder.dateEncodingStrategy = .iso8601
@@ -483,6 +490,36 @@ enum SelfTest {
                             await gguf.unload()
                         }
                     } catch { run.stageErrors.append("\(service) reference: \(error.localizedDescription)") }
+                }
+                if info.arguments.contains("-SelfTestASRCompare") {
+                    monitor.stage = "asr compare \(name)"
+                    var systems: [String: (text: String, seconds: Double?)] = ["parakeet": (report.rawASR ?? transcript, report.asrSeconds)]
+                    var references: [String: String] = [:]
+                    if let gold, !gold.referenceText.isEmpty { references["gold"] = gold.referenceText }
+                    let humanURL = wav.deletingPathExtension().appendingPathExtension("reference.txt")
+                    if let human = try? String(contentsOf: humanURL, encoding: .utf8),
+                       !human.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { references["human"] = human }
+                    for service in ["assemblyai", "deepgram"] {
+                        let url = wav.deletingPathExtension().appendingPathExtension("\(service).json")
+                        if let data = try? Data(contentsOf: url), let reference = try? ReferenceTranscript.load(data) {
+                            systems[service] = (reference.text, nil)
+                            references[service] = reference.text
+                        }
+                    }
+                    do {
+                        let apple = try await AppleSpeech.analyze(url: wav)
+                        let text = apple.results.map { String($0.text.characters) }.joined(separator: " ")
+                        run.appleTranscript = text
+                        systems["apple"] = (text, apple.inference)
+                    } catch { run.stageErrors.append("Apple SpeechTranscriber: \(error.localizedDescription)") }
+                    let comparison = ASRComparison.compare(systems: systems, references: references)
+                    run.asrComparison = comparison
+                    for row in comparison.ranking {
+                        log.add(String(format: "  ASR %@ vs %@: WER %@ (no fillers %@)%@", row.system, row.reference,
+                                       row.wordError.rate.map { String(format: "%.3f", $0) } ?? "-",
+                                       row.wordErrorWithoutFillers.rate.map { String(format: "%.3f", $0) } ?? "-",
+                                       row.seconds.map { String(format: " %.1fs", $0) } ?? ""))
+                    }
                 }
                 run.asrLoadSeconds = report.asrLoadSeconds; run.asrSeconds = report.asrSeconds
                 run.diarizationLoadSeconds = report.diarizationLoadSeconds; run.diarizationSeconds = report.diarizationSeconds

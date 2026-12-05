@@ -66,6 +66,16 @@ build() {
     SWIFT_VERSION=5.0 "$@" build
 }
 
+step "Recording build identity (shown in the app's Settings)"
+BUILD_INFO=Fixtures/BuildInfo.json
+cp "$BUILD_INFO" "$BUILD_INFO.bak"
+trap 'mv -f "$BUILD_INFO.bak" "$BUILD_INFO"' EXIT
+COMMIT="$(git rev-parse HEAD 2>/dev/null || echo unknown)"
+BRANCH="$(git rev-parse --abbrev-ref HEAD 2>/dev/null || echo unknown)"
+DIRTY=false; [[ -n "$(git status --porcelain --untracked-files=no 2>/dev/null)" ]] && DIRTY=true
+printf '{"commit": "%s", "branch": "%s", "date": "%s", "dirty": %s}\n' "$COMMIT" "$BRANCH" "$(date -u +%Y-%m-%dT%H:%MZ)" "$DIRTY" > "$BUILD_INFO"
+echo "  $BRANCH@${COMMIT:0:7}$([[ $DIRTY == true ]] && echo ' (uncommitted changes)')"
+
 step "Building and signing the app ($CONFIG)"
 if ! build; then
   # Some teams cannot provision the increased-memory-limit entitlement. Retry without entitlements;

@@ -1,0 +1,172 @@
+[
+ {
+  "id": "d01_completed_in_meeting",
+  "note": "Synthetic, modelled on the Dec 4 feedback: a promise completed later in the same meeting must not be outstanding.",
+  "source": "Asha: I'll send the pilot deck to Priya before we finish.\nBen: Great. Can you also add the latency numbers?\nAsha: Sure, I'll add them tonight.\nBen: Let's move on to hiring.\nAsha: Done, I just sent the deck to Priya.",
+  "gold": [
+   {
+    "kind": "commitment",
+    "description": "Send the pilot deck to Priya",
+    "owner": "Asha",
+    "due": null,
+    "evidenceIds": [
+     "s001",
+     "s005"
+    ],
+    "status": "resolved",
+    "optional": false
+   },
+   {
+    "kind": "action_item",
+    "description": "Add the latency numbers to the deck",
+    "owner": "Asha",
+    "due": "tonight",
+    "evidenceIds": [
+     "s002",
+     "s003"
+    ],
+    "status": "open",
+    "optional": false
+   }
+  ]
+ },
+ {
+  "id": "d02_answered_questions",
+  "note": "Answered questions are not open loops; only the unanswered one is surfaced.",
+  "source": "Ben: When is the customer demo?\nAsha: The demo is on Thursday at ten.\nBen: Do we have budget for the offsite?\nCara: Let me think.\nAsha: Anyway, the venue looks fine.\nCara: Finance confirmed the offsite budget yesterday.\nBen: Who is handling the visa letters for the new hires?",
+  "gold": [
+   {
+    "kind": "open_question",
+    "description": "When is the customer demo",
+    "owner": null,
+    "due": null,
+    "evidenceIds": [
+     "s001",
+     "s002"
+    ],
+    "status": "resolved",
+    "optional": false
+   },
+   {
+    "kind": "open_question",
+    "description": "Is there budget for the offsite",
+    "owner": null,
+    "due": null,
+    "evidenceIds": [
+     "s003",
+     "s006"
+    ],
+    "status": "resolved",
+    "optional": false
+   },
+   {
+    "kind": "open_question",
+    "description": "Who is handling the visa letters for the new hires",
+    "owner": null,
+    "due": null,
+    "evidenceIds": [
+     "s007"
+    ],
+    "status": "open",
+    "optional": false
+   }
+  ]
+ },
+ {
+  "id": "d03_suggestions_and_habits",
+  "note": "Suggestions, wishes and habits are not commitments; the explicit promise is.",
+  "source": "Asha: We should probably think about pricing at some point.\nBen: I usually review the dashboards on Mondays.\nCara: It would be good to hire another designer.\nAsha: I'd like to get better at estimates.\nBen: I'll draft the pricing options by Wednesday.",
+  "gold": [
+   {
+    "kind": "commitment",
+    "description": "Draft the pricing options",
+    "owner": "Ben",
+    "due": "Wednesday",
+    "evidenceIds": [
+     "s005"
+    ],
+    "status": "open",
+    "optional": false
+   }
+  ]
+ },
+ {
+  "id": "d04_request_done_live",
+  "note": "A request fulfilled during the meeting is closed, not outstanding.",
+  "source": "Cara: Ben, can you share the dashboard link in the chat?\nBen: Sure, one second.\nBen: Shared, it's in the chat now.\nCara: Thanks. Asha, please book the room for the retro next week.\nAsha: Will do.",
+  "gold": [
+   {
+    "kind": "action_item",
+    "description": "Share the dashboard link in the chat",
+    "owner": "Ben",
+    "due": null,
+    "evidenceIds": [
+     "s001",
+     "s003"
+    ],
+    "status": "resolved",
+    "optional": false
+   },
+   {
+    "kind": "action_item",
+    "description": "Book the room for the retro",
+    "owner": "Asha",
+    "due": "next week",
+    "evidenceIds": [
+     "s004",
+     "s005"
+    ],
+    "status": "open",
+    "optional": false
+   }
+  ]
+ },
+ {
+  "id": "d05_decision_finalised",
+  "note": "A tentative choice later confirmed is one current decision; the replaced one is closed.",
+  "source": "Asha: Let's tentatively go with Vendor North for the analytics.\nBen: Their contract is too long.\nAsha: Fine, we decided to go with Vendor South instead.\nCara: Agreed, Vendor South it is.",
+  "gold": [
+   {
+    "kind": "decision",
+    "description": "Go with Vendor North for analytics",
+    "owner": null,
+    "due": null,
+    "evidenceIds": [
+     "s001"
+    ],
+    "status": "superseded",
+    "optional": true
+   },
+   {
+    "kind": "decision",
+    "description": "Go with Vendor South for analytics",
+    "owner": null,
+    "due": null,
+    "evidenceIds": [
+     "s003",
+     "s004"
+    ],
+    "status": "open",
+    "optional": false
+   }
+  ]
+ },
+ {
+  "id": "d06_completed_already",
+  "note": "Things already done before the meeting are reports, not commitments.",
+  "source": "Ben: I sent the invoice to the client yesterday.\nCara: And I already booked the flights.\nAsha: Good. I will follow up with legal on the contract tomorrow.",
+  "gold": [
+   {
+    "kind": "commitment",
+    "description": "Follow up with legal on the contract",
+    "owner": "Asha",
+    "due": "tomorrow",
+    "evidenceIds": [
+     "s003"
+    ],
+    "status": "open",
+    "optional": false
+   }
+  ]
+ }
+]

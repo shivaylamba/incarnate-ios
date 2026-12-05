@@ -28,10 +28,29 @@ public enum WordFrequency {
             .filter { !$0.isEmpty }
     }
 
-    /// Phrases of `length` words within each row (phrases never span two rows), most frequent first.
+    /// Occurrences of user-defined phrases ("at the end of the day", "to be honest"), matched on words with
+    /// punctuation removed, within rows. Every phrase is listed, including those with zero occurrences.
+    public static func customCounts(_ conversation: Conversation, phrases: [String], speaker: String? = nil) -> [Entry] {
+        let targets = phrases.map { words($0) }.filter { !$0.isEmpty }
+        var totals = [Int](repeating: 0, count: targets.count)
+        var perSpeaker = [[String: Int]](repeating: [:], count: targets.count)
+        for segment in conversation.segments where speaker == nil || segment.speakerId == speaker {
+            let tokens = words(segment.rawText)
+            for (index, target) in targets.enumerated() where tokens.count >= target.count {
+                for start in 0...(tokens.count - target.count) where Array(tokens[start..<(start + target.count)]) == target {
+                    totals[index] += 1
+                    perSpeaker[index][segment.speakerId ?? "Unknown", default: 0] += 1
+                }
+            }
+        }
+        return targets.indices.map { Entry(phrase: targets[$0].joined(separator: " "), count: totals[$0], bySpeaker: perSpeaker[$0]) }
+            .sorted { $0.count != $1.count ? $0.count > $1.count : $0.phrase < $1.phrase }
+    }
+
+    /// Phrases of `length` words (1-8) within each row (phrases never span two rows), most frequent first.
     public static func counts(_ conversation: Conversation, length: Int, speaker: String? = nil,
                               hideCommon: Bool = true, minimumCount: Int = 2, limit: Int = 30) -> [Entry] {
-        precondition((1...3).contains(length))
+        precondition((1...8).contains(length))
         var totals: [String: Int] = [:]
         var perSpeaker: [String: [String: Int]] = [:]
         for segment in conversation.segments where speaker == nil || segment.speakerId == speaker {

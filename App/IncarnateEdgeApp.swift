@@ -23,14 +23,18 @@ private enum ModelChoice: String, CaseIterable, Identifiable {
     case ggufQwen3 = "Local GGUF · Qwen3 1.7B"
     case ggufLarge = "Local GGUF · 3B"
     case ggufQwen3Instruct4B = "Local GGUF · Qwen3 4B Instruct"
+    /// Commercial providers: opt-in, blocked by Strict offline mode, never used as a fallback.
+    case claude = "Cloud · Claude (Anthropic)"
+    case openAICompatible = "Cloud · OpenAI-compatible endpoint"
     var id: Self { self }
+    var isCloud: Bool { self == .claude || self == .openAICompatible }
     /// Picker text. `rawValue` is the stored setting and must not change.
     var label: String {
         self == .ggufQwen3 ? rawValue + " (low memory fallback, lower accuracy)" : rawValue
     }
     var variant: GGUFVariant? {
         switch self {
-        case .apple: nil
+        case .apple, .claude, .openAICompatible: nil
         case .gguf: .small
         case .ggufQwen3: .qwen3
         case .ggufLarge: .large
@@ -102,6 +106,20 @@ struct Workbench: View {
     @AppStorage("findActionItemsAfterAudio") private var findActionItemsAfterAudio = true
     @State private var audioSemantic: SemanticReport?
     @State private var audioSemanticError: String?
+    /// The library copy of the audio behind `audioReport`, for re-analysis and saving.
+    @State private var audioSourceURL: URL?
+    /// Findings from finished chunks while extraction is still running.
+    @State private var audioPartial: [Finding]?
+    @State private var recordings: [RecordingLibrary.Entry] = []
+    @StateObject private var recordingPlayer = RecordingPlayer()
+    @State private var recordingToDelete: RecordingLibrary.Entry?
+    @AppStorage("customPhrases") private var customPhrasesText = ""
+    @AppStorage(CloudSettings.strictOfflineKey) private var strictOffline = true
+    @AppStorage(CloudSettings.anthropicModelKey) private var anthropicModel = "claude-opus-5-5"
+    @AppStorage(CloudSettings.openAIBaseKey) private var openAIBase = ""
+    @AppStorage(CloudSettings.openAIModelKey) private var openAIModel = ""
+    @State private var anthropicKeyDraft = ""
+    @State private var openAIKeyDraft = ""
     @State private var readableTranscript = true
     @State private var frequencyLength = 1
     @State private var frequencySpeaker: String?
@@ -160,6 +178,8 @@ struct Workbench: View {
         case .apple: AppleReasoning.availability
         case .gguf, .ggufQwen3, .ggufLarge, .ggufQwen3Instruct4B:
             model.variant.map(ggufReady.contains) == true ? nil : "Import the selected Qwen model in Settings."
+        case .claude: CloudSettings.claudeNotice
+        case .openAICompatible: CloudSettings.openAINotice
         }
     }
 
@@ -291,34 +311,28 @@ struct Workbench: View {
                 }
 
                 if let semantic {
-                    if semantic.findings.isEmpty {
+                    if semantic.surfaced.isEmpty {
                         Section("Findings") {
-                            Text(semantic.chunksFailed == 0 ? "No evidence-validated findings." : "No validated findings from completed chunks.")
+                            Text(semantic.chunksFailed == 0 ? "Nothing left open in this conversation." : "Nothing left open in the completed chunks.")
                                 .foregroundStyle(.secondary)
                         }
                     }
                     ForEach(FindingKind.allCases, id: \.self) { kind in
-                        let group = semantic.findings.filter { $0.kind == kind }
+                        let group = semantic.surfaced.filter { $0.kind == kind }
                         if !group.isEmpty {
                             Section(kind.title) {
-                                ForEach(group) { finding in
-                                    VStack(alignment: .leading, spacing: 8) {
-                                        Text(finding.description).font(.headline)
-                                        Text([finding.status.rawValue.capitalized, finding.ownerSpeakerId, finding.dueText]
-                                            .compactMap { $0 }.joined(separator: " · "))
-                                            .font(.subheadline).foregroundStyle(.secondary)
-                                        ForEach(finding.evidence, id: \.self) { evidence in
-                                            Button {
-                                                selectedEvidence = evidence.segmentId
-                                                withAnimation { scroll.scrollTo(evidence.segmentId, anchor: .center) }
-                                            } label: {
-                                                Label(evidence.quote, systemImage: "quote.opening")
-                                            }
-                                            .buttonStyle(.borderless)
-                                        }
-                                    }.padding(.vertical, 3)
-                                }
+                                ForEach(group) { finding in transcriptFindingRow(finding, scroll: scroll) }
                             }
+                        }
+                    }
+                    let closed = semantic.closed
+                    if !closed.isEmpty {
+                        Section {
+                            DisclosureGroup("Closed during the conversation (\(closed.count))") {
+                                ForEach(closed) { finding in transcriptFindingRow(finding, scroll: scroll) }
+                            }
+                        } footer: {
+                            Text("Done, answered or replaced before the conversation ended, so not outstanding.")
                         }
                     }
                 }
@@ -479,6 +493,7 @@ struct Workbench: View {
                 }
                 if activity != nil { progress }
             }
+            recordingsSection
             Section("Wearer enrollment · experimental") {
                 LabeledContent("Local template", value: wearerTemplate == nil ? "Not enrolled" : "Enrolled")
                 Toggle("I consent to enroll my own voice", isOn: $wearerConsent).disabled(operation != nil)
@@ -581,6 +596,19 @@ struct Workbench: View {
             }
         }
         .navigationTitle("Audio")
+        .task { recordings = RecordingLibrary.list() }
+        .confirmationDialog("Delete this recording and its saved analysis?",
+                            isPresented: Binding(get: { recordingToDelete != nil }, set: { if !$0 { recordingToDelete = nil } }),
+                            titleVisibility: .visible) {
+            Button("Delete", role: .destructive) {
+                if let entry = recordingToDelete {
+                    if recordingPlayer.playing == entry.url { recordingPlayer.stop() }
+                    RecordingLibrary.delete(entry)
+                    recordings = RecordingLibrary.list()
+                }
+                recordingToDelete = nil
+            }
+        }
         .toolbar {
             if audioReport != nil {
                 Button("Export audio report", systemImage: "square.and.arrow.up") { exportSession(audio: true) }
@@ -652,6 +680,18 @@ struct Workbench: View {
                 Stepper("Minimum sessions: \(fillerProfile.minimumSessions)", value: fillerRequirement(\.minimumSessions), in: 2...10)
                 Stepper("Minimum words: \(fillerProfile.minimumWords)", value: fillerRequirement(\.minimumWords),
                         in: 100...2_000, step: 100)
+                Stepper("Longest discovered phrase: \(fillerProfile.maxPhraseWords ?? 5) words",
+                        value: Binding(get: { fillerProfile.maxPhraseWords ?? 5 }, set: { value in
+                            var updated = fillerProfile
+                            updated.maxPhraseWords = value
+                            saveFillerProfile(updated)
+                        }), in: 1...8)
+                LabeledContent("My phrases", value: customPhraseList.isEmpty ? "None" : "\(customPhraseList.count) tracked")
+                Button("Track my phrases from the Audio tab list", systemImage: "text.badge.plus") {
+                    var updated = fillerProfile
+                    updated.customPhrases = customPhraseList
+                    saveFillerProfile(updated)
+                }.disabled(customPhraseList == (fillerProfile.customPhrases ?? []))
                 Button("Reset filler profile", role: .destructive) {
                     do {
                         if FileManager.default.fileExists(atPath: fillerURL.path) { try FileManager.default.removeItem(at: fillerURL) }
@@ -800,8 +840,64 @@ struct Workbench: View {
                     Text("Runs the on-device checks and gold sets (several minutes per model; keep the phone unlocked). Results are saved to Files › On My iPhone › Incarnate Edge › SelfTest and can be shared when done.")
                 }
             }
+            Section {
+                Toggle("Strict offline mode", isOn: $strictOffline)
+                if !strictOffline {
+                    TextField("Anthropic model", text: $anthropicModel).textInputAutocapitalization(.never).autocorrectionDisabled()
+                    HStack {
+                        SecureField(CloudKeychain.read(CloudKeychain.anthropic) == nil ? "Anthropic API key" : "Anthropic API key (saved)",
+                                    text: $anthropicKeyDraft)
+                        Button("Save") { CloudKeychain.save(anthropicKeyDraft, for: CloudKeychain.anthropic); anthropicKeyDraft = "" }
+                            .disabled(anthropicKeyDraft.isEmpty)
+                    }
+                    if CloudKeychain.read(CloudKeychain.anthropic) != nil {
+                        Button("Remove Anthropic key", role: .destructive) { CloudKeychain.delete(CloudKeychain.anthropic); anthropicKeyDraft = "" }
+                    }
+                    TextField("OpenAI-compatible base URL (https://…/v1)", text: $openAIBase)
+                        .textInputAutocapitalization(.never).autocorrectionDisabled().keyboardType(.URL)
+                    TextField("Model name", text: $openAIModel).textInputAutocapitalization(.never).autocorrectionDisabled()
+                    HStack {
+                        SecureField(CloudKeychain.read(CloudKeychain.openAI) == nil ? "Endpoint API key" : "Endpoint API key (saved)",
+                                    text: $openAIKeyDraft)
+                        Button("Save") { CloudKeychain.save(openAIKeyDraft, for: CloudKeychain.openAI); openAIKeyDraft = "" }
+                            .disabled(openAIKeyDraft.isEmpty)
+                    }
+                    if CloudKeychain.read(CloudKeychain.openAI) != nil {
+                        Button("Remove endpoint key", role: .destructive) { CloudKeychain.delete(CloudKeychain.openAI); openAIKeyDraft = "" }
+                    }
+                }
+            } header: {
+                Text("Cloud providers · reference only")
+            } footer: {
+                Text(strictOffline
+                     ? "On: nothing leaves this iPhone. Cloud providers cannot be selected."
+                     : "Off: when a Cloud provider is selected above, the transcript text (never audio) of each chunk is sent to it over HTTPS with your key. It is never used as a fallback; if it fails, the run fails. Keys are stored in this iPhone's Keychain.")
+            }
+            Section {
+                LabeledContent("App build") { Text(BuildInfo.summary).font(.footnote).multilineTextAlignment(.trailing) }
+                LabeledContent("Extraction provider") { Text(model.label).font(.footnote).multilineTextAlignment(.trailing) }
+                LabeledContent("Network policy", value: strictOffline ? "Strict offline" : (model.isCloud ? "Cloud provider selected" : "On-device (cloud allowed)"))
+                LabeledContent("Speech & speaker models", value: audioModelsReady ? "Parakeet TDT v3 · Community-1" : "Not installed")
+                if let audioReport {
+                    LabeledContent("Last audio run") {
+                        Text(["decode \(timeText(audioReport.decodeSeconds))", "ASR load \(timeText(audioReport.asrLoadSeconds))",
+                              "ASR \(timeText(audioReport.asrSeconds))", "diarization \(timeText(audioReport.diarizationSeconds))",
+                              "total \(timeText(audioReport.endToEndSeconds))"].joined(separator: "\n"))
+                            .font(.footnote).multilineTextAlignment(.trailing)
+                    }
+                }
+                if let audioSemantic {
+                    LabeledContent("Last extraction", value: "\(audioSemantic.model) · \(timeText(audioSemantic.seconds))")
+                }
+                if let reasoningLoadSeconds { LabeledContent("Last model load", value: timeText(reasoningLoadSeconds)) }
+                ForEach(lastErrors, id: \.self) { Text($0).font(.footnote).foregroundStyle(.red) }
+                Button("Copy build details", systemImage: "doc.on.doc") { UIPasteboard.general.string = buildDetails }
+            } header: { Text("This build") } footer: {
+                Text("Include these details when reporting a test result.")
+            }
             Section("Privacy") {
-                Label("Inference stays on this device", systemImage: "lock.shield")
+                Label(strictOffline || !model.isCloud ? "Inference stays on this device" : "Extraction uses the selected cloud provider",
+                      systemImage: strictOffline || !model.isCloud ? "lock.shield" : "cloud")
                 Text("Session results are kept in memory until you export or clear them. Imported originals are not modified.")
                     .font(.footnote).foregroundStyle(.secondary)
                 Button("Clear transcript session", systemImage: "trash", role: .destructive) {
@@ -814,6 +910,24 @@ struct Workbench: View {
         }
         .navigationTitle("Settings")
         .fullScreenCover(isPresented: $runningSelfTest) { SelfTestView(dismissible: true) }
+    }
+
+    private var lastErrors: [String] {
+        ([audioSemanticError] + (audioSemantic?.failures ?? []) + (semantic?.failures ?? [])).compactMap { $0 }
+    }
+
+    private var buildDetails: String {
+        var lines = ["Build: \(BuildInfo.summary)", "Provider: \(model.label)",
+                     "Strict offline: \(strictOffline ? "on" : "off")",
+                     "System: \(ProcessInfo.processInfo.operatingSystemVersionString)",
+                     "Audio models: \(audioModelsReady ? "installed" : "missing")",
+                     "GGUF: \(GGUFVariant.allCases.filter { ggufReady.contains($0) }.map(\.name).joined(separator: ", "))"]
+        if let audioReport {
+            lines.append("Audio: decode \(timeText(audioReport.decodeSeconds)), ASR \(timeText(audioReport.asrSeconds)), diarization \(timeText(audioReport.diarizationSeconds)), total \(timeText(audioReport.endToEndSeconds))")
+        }
+        if let audioSemantic { lines.append("Extraction: \(audioSemantic.model), \(timeText(audioSemantic.seconds))") }
+        lines += lastErrors.map { "Error: \($0)" }
+        return lines.joined(separator: "\n")
     }
 
     private var providerPicker: some View {
@@ -930,10 +1044,17 @@ struct Workbench: View {
     /// Evidence-linked extraction with the selected provider. Loads the model only for this call and
     /// unloads it afterwards (the audio models are already released when this runs). Never switches
     /// providers silently: an unavailable provider throws with its reason.
-    private func extractFindings(_ conversation: Conversation) async throws -> SemanticReport {
+    private func extractFindings(_ conversation: Conversation,
+                                 partial: (@Sendable ([Finding]) async -> Void)? = nil) async throws -> SemanticReport {
         if let modelNotice { throw ConversationError.unavailable("\(model.rawValue): \(modelNotice)") }
         let gguf = model.variant.map { GGUFReasoning(asset: GGUFAsset(url: ggufURL($0), variant: $0)) }
-        let provider: any ConversationReasoningProvider = gguf as (any ConversationReasoningProvider)? ?? AppleReasoning()
+        let provider: any ConversationReasoningProvider
+        switch model {
+        case .claude: provider = ClaudeReasoning()
+        case .openAICompatible: provider = OpenAICompatibleReasoning()
+        case .apple: provider = AppleReasoning()
+        default: provider = gguf as (any ConversationReasoningProvider)? ?? AppleReasoning()
+        }
         do {
             let clock = ContinuousClock()
             let loadStart = clock.now
@@ -944,9 +1065,9 @@ struct Workbench: View {
                 let name = kinds.count == 1 ? Self.passName(kinds[0]) : "All findings"
                 Task { @MainActor in passStatus = "\(name) \(pass)/\(of)" }
             }
-            let report = try await SemanticPipeline.run(conversation, provider: provider) { complete, total in
+            let report = try await SemanticPipeline.run(conversation, provider: provider, progress: { complete, total in
                 await MainActor.run { activity = "Finding action items · chunk \(complete)/\(total)" }
-            }
+            }, partial: partial)
             await gguf?.unload()
             return report
         } catch {
@@ -990,7 +1111,8 @@ struct Workbench: View {
     private func loadAudio(_ result: Result<URL, any Error>) {
         guard operation == nil else { return }
         do {
-            let url = try result.get()
+            // Keep a private copy so the recording can be replayed, exported and re-analysed later.
+            let url = try RecordingLibrary.importCopy(try result.get())
             let assets = audioAssets
             let threshold = clusteringThreshold
             let speakerCount = expectedSpeakerCount
@@ -1018,22 +1140,74 @@ struct Workbench: View {
                                                      speakerOptions: options) { stage in
                 await MainActor.run { activity = stage }
             }
-            audioReport = report; audioName = name; audioSemantic = nil; audioSemanticError = nil
+            audioReport = report; audioName = name; audioSemantic = nil; audioSemanticError = nil; audioSourceURL = url
             conversation = report.conversation; semantic = nil; selectedEvidence = nil
             importName = "Audio · \(name)"
+            saveAnalysis()
             guard findActionItemsAfterAudio, !report.conversation.segments.isEmpty else { return }
-            activity = "Finding action items"
-            do {
-                let findings = try await extractFindings(report.conversation)
-                audioSemantic = findings
-                semantic = findings
-            } catch is CancellationError {
-                audioSemanticError = "Finding action items was canceled; the transcript is kept."
-            } catch {
-                audioSemanticError = error.localizedDescription
-            }
+            await runFindings(on: report.conversation)
         } catch is CancellationError { notice = "Audio processing canceled." }
         catch { notice = error.localizedDescription }
+        recordings = RecordingLibrary.list()
+    }
+
+    /// Extraction step of the unified pipeline (also "Try again" / "Run with …" after a failure). Shows
+    /// findings chunk by chunk while it runs, and saves the result next to the recording.
+    private func runFindings(on transcript: Conversation) async {
+        activity = "Finding action items"
+        audioSemanticError = nil
+        audioPartial = []
+        defer { audioPartial = nil }
+        do {
+            let findings = try await extractFindings(transcript) { found in
+                await MainActor.run { audioPartial = found }
+            }
+            audioSemantic = findings
+            semantic = findings
+        } catch is CancellationError {
+            audioSemanticError = "Finding action items was canceled; the transcript is kept."
+        } catch {
+            audioSemanticError = error.localizedDescription
+        }
+        saveAnalysis()
+    }
+
+    private func rerunFindings(with choice: ModelChoice? = nil) {
+        guard operation == nil, let report = audioReport else { return }
+        if let choice { model = choice }
+        since = Date()
+        operation = Task {
+            defer { operation = nil; activity = nil; since = nil; passStatus = nil }
+            await runFindings(on: report.conversation)
+        }
+    }
+
+    private func saveAnalysis() {
+        guard let audioSourceURL, let audioReport else { return }
+        RecordingLibrary.save(RecordingLibrary.SavedAnalysis(
+            savedAt: Date(), name: audioName, audio: audioReport, semantic: audioSemantic, semanticError: audioSemanticError,
+            extractionProvider: audioSemantic?.model ?? (findActionItemsAfterAudio ? model.rawValue : nil), build: BuildInfo.summary),
+            for: audioSourceURL)
+    }
+
+    private func openSaved(_ entry: RecordingLibrary.Entry) {
+        guard let saved = RecordingLibrary.load(for: entry.url) else { notice = "No saved analysis for this recording."; return }
+        audioReport = saved.audio; audioName = saved.name; audioSourceURL = entry.url
+        audioSemantic = saved.semantic; audioSemanticError = saved.semanticError
+        conversation = saved.audio.conversation; semantic = saved.semantic; selectedEvidence = nil
+        importName = "Audio · \(saved.name)"
+    }
+
+    private func reanalyze(_ entry: RecordingLibrary.Entry) {
+        guard operation == nil else { return }
+        let assets = audioAssets, threshold = clusteringThreshold, speakerCount = expectedSpeakerCount
+        let enrollment = wearerTemplate, provider = speechProvider, options = speakerOptions
+        activity = "Decoding input audio"; since = Date()
+        operation = Task {
+            defer { operation = nil; activity = nil; since = nil; passStatus = nil }
+            await processAudio(url: entry.url, name: entry.name, assets: assets, threshold: threshold, speakerCount: speakerCount,
+                               enrollment: enrollment, provider: provider, options: options)
+        }
     }
 
     private func installAppleSpeech() {
@@ -1209,28 +1383,106 @@ struct Workbench: View {
     }
 
     @ViewBuilder private func audioFindingsSection(_ report: AudioReport) -> some View {
-        Section("Action items and findings") {
-            if let audioSemanticError {
+        Section("Action items and open loops") {
+            if let audioPartial {
+                // Progressive results: findings from the chunks finished so far.
+                Label("Analyzing… \(audioPartial.filter { $0.status.isSurfaced }.count) found so far", systemImage: "hourglass")
+                    .foregroundStyle(.secondary)
+                ForEach(audioPartial.filter { $0.status.isSurfaced }) { audioFindingRow($0, report: report) }
+            } else if let audioSemanticError {
                 Text(audioSemanticError).font(.footnote).foregroundStyle(.red)
+                Button("Try again", systemImage: "arrow.clockwise") { rerunFindings() }.disabled(operation != nil)
+                // Explicit alternatives only; nothing switches provider on its own.
+                if model != .ggufQwen3Instruct4B, ggufReady.contains(.qwen3Instruct4B) {
+                    Button("Run with Qwen3 4B Instruct (on-device)", systemImage: "cpu") { rerunFindings(with: .ggufQwen3Instruct4B) }
+                        .disabled(operation != nil)
+                }
+                if model != .ggufQwen3, ggufReady.contains(.qwen3) {
+                    Button("Run with Qwen3 1.7B (on-device, less memory)", systemImage: "cpu") { rerunFindings(with: .ggufQwen3) }
+                        .disabled(operation != nil)
+                }
             } else if let audioSemantic {
-                if audioSemantic.findings.isEmpty { Text("No evidence-validated findings.").foregroundStyle(.secondary) }
+                let surfaced = audioSemantic.surfaced
+                if surfaced.isEmpty { Text("Nothing left open: no outstanding action items, commitments or questions.").foregroundStyle(.secondary) }
                 ForEach(FindingKind.allCases, id: \.self) { kind in
-                    ForEach(audioSemantic.findings.filter { $0.kind == kind }) { finding in
+                    ForEach(surfaced.filter { $0.kind == kind }) { finding in
                         audioFindingRow(finding, report: report)
+                    }
+                }
+                let closed = audioSemantic.closed
+                if !closed.isEmpty {
+                    DisclosureGroup("Closed during the conversation (\(closed.count))") {
+                        ForEach(closed) { finding in audioFindingRow(finding, report: report) }
                     }
                 }
                 LabeledContent("Model", value: audioSemantic.model)
                 LabeledContent("Extraction time", value: timeText(audioSemantic.seconds))
                 ForEach(audioSemantic.failures, id: \.self) { Text($0).font(.footnote).foregroundStyle(.red) }
                 Button("Open in Transcript tab", systemImage: "text.alignleft") { tab = .transcript }
+                Button("Run extraction again", systemImage: "arrow.clockwise") { rerunFindings() }.disabled(operation != nil)
             } else if !findActionItemsAfterAudio {
-                Button("Find action items now", systemImage: "sparkles") {
-                    conversation = report.conversation; importName = "Audio · \(audioName)"; analyze(); tab = .transcript
-                }.disabled(operation != nil || modelNotice != nil)
+                Button("Find action items now", systemImage: "sparkles") { rerunFindings() }
+                    .disabled(operation != nil || modelNotice != nil)
             } else if operation != nil {
                 Text("Finding action items…").foregroundStyle(.secondary)
             }
         }
+    }
+
+    @ViewBuilder private var recordingsSection: some View {
+        Section {
+            if recordings.isEmpty {
+                Text("Microphone recordings and imported audio appear here.").foregroundStyle(.secondary)
+            }
+            ForEach(recordings) { entry in
+                HStack {
+                    Button { recordingPlayer.toggle(entry.url) } label: {
+                        Image(systemName: recordingPlayer.playing == entry.url ? "stop.circle.fill" : "play.circle.fill").font(.title2)
+                    }
+                    .buttonStyle(.borderless)
+                    .accessibilityLabel(recordingPlayer.playing == entry.url ? "Stop" : "Play")
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(entry.name).lineLimit(1)
+                        Text([entry.created.formatted(date: .abbreviated, time: .shortened),
+                              entry.seconds.map { clockText(Int($0 * 1_000)) },
+                              ByteCountFormatter.string(fromByteCount: Int64(entry.bytes), countStyle: .file),
+                              entry.hasAnalysis ? "analysed" : nil].compactMap { $0 }.joined(separator: " · "))
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Menu {
+                        if entry.hasAnalysis { Button("Open saved analysis", systemImage: "doc.text") { openSaved(entry) } }
+                        Button("Analyze again", systemImage: "arrow.clockwise") { reanalyze(entry) }.disabled(operation != nil)
+                        ShareLink(item: entry.url) { Label("Export audio", systemImage: "square.and.arrow.up") }
+                        if entry.hasAnalysis {
+                            ShareLink(item: RecordingLibrary.analysisURL(for: entry.url)) { Label("Export analysis JSON", systemImage: "curlybraces") }
+                        }
+                        Button("Delete", systemImage: "trash", role: .destructive) { recordingToDelete = entry }
+                    } label: { Image(systemName: "ellipsis.circle").font(.title3) }
+                }
+            }
+        } header: { Text("Recordings on this iPhone") } footer: {
+            Text("Saved locally (not backed up) until deleted. Re-analysing uses the current speaker and model settings.")
+        }
+    }
+
+    private func transcriptFindingRow(_ finding: Finding, scroll: ScrollViewProxy) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(finding.description).font(.headline)
+            Text([finding.kind.title, finding.status.rawValue.capitalized, finding.ownerSpeakerId, finding.dueText,
+                  finding.validation == LoopReconciliation.closedMarker ? "closed by a later row" : nil]
+                .compactMap { $0 }.joined(separator: " · "))
+                .font(.subheadline).foregroundStyle(.secondary)
+            ForEach(finding.evidence, id: \.self) { evidence in
+                Button {
+                    selectedEvidence = evidence.segmentId
+                    withAnimation { scroll.scrollTo(evidence.segmentId, anchor: .center) }
+                } label: {
+                    Label(evidence.quote, systemImage: "quote.opening")
+                }
+                .buttonStyle(.borderless)
+            }
+        }.padding(.vertical, 3)
     }
 
     private func audioFindingRow(_ finding: Finding, report: AudioReport) -> some View {
@@ -1254,10 +1506,13 @@ struct Workbench: View {
         let speakers = Array(Set(conversation.segments.compactMap(\.speakerId))).sorted()
         let entries = WordFrequency.counts(conversation, length: frequencyLength, speaker: frequencySpeaker,
                                            hideCommon: frequencyHideCommon, minimumCount: 2, limit: 20)
+        let custom = customPhraseList
+        let customEntries = custom.isEmpty ? [] : WordFrequency.customCounts(conversation, phrases: custom, speaker: frequencySpeaker)
         Section("Frequent words and phrases") {
             Picker("Length", selection: $frequencyLength) {
-                Text("Words").tag(1); Text("2-word").tag(2); Text("3-word").tag(3)
-            }.pickerStyle(.segmented)
+                Text("Words").tag(1)
+                ForEach(2...6, id: \.self) { Text("\($0)-word").tag($0) }
+            }
             Picker("Speaker", selection: $frequencySpeaker) {
                 Text("Everyone").tag(nil as String?)
                 ForEach(speakers, id: \.self) { Text($0).tag(Optional($0)) }
@@ -1274,6 +1529,23 @@ struct Workbench: View {
                 .frame(height: CGFloat(entries.count) * 24 + 20)
             }
         }
+        Section {
+            TextField("One phrase per line, e.g. \"at the end of the day\"", text: $customPhrasesText, axis: .vertical)
+                .lineLimit(2...6).textInputAutocapitalization(.never).autocorrectionDisabled()
+            ForEach(customEntries) { entry in
+                LabeledContent(entry.phrase, value: entry.count == 0 ? "not used" : "\(entry.count)×")
+            }
+        } header: { Text("My phrases") } footer: {
+            Text("Counted exactly (any length), per speaker when one is selected above. Shared with the Fillers tab.")
+        }
+    }
+
+    /// The user's phrase dictionary (Settings-independent, stored on device).
+    private var customPhraseList: [String] {
+        var seen = Set<String>()
+        return customPhrasesText.split(whereSeparator: \.isNewline)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty && seen.insert(WordFrequency.words($0).joined(separator: " ")).inserted }
     }
 
     private func timeText(_ value: Double?) -> String {
@@ -1307,8 +1579,8 @@ struct Workbench: View {
             reasoningLoadSeconds: audio ? nil : reasoningLoadSeconds, platform: platform,
             system: ProcessInfo.processInfo.operatingSystemVersionString,
             deviceModel: ProcessInfo.processInfo.environment["SIMULATOR_MODEL_IDENTIFIER"] ?? "iPhone",
-            appBuild: Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "unknown",
-            networkPolicy: "local_only")
+            appBuild: BuildInfo.summary,
+            networkPolicy: !audio && model.isCloud && !strictOffline ? "cloud_extraction:\(model.rawValue)" : "local_only")
         do {
             let encoder = JSONEncoder()
             encoder.outputFormatting = [.prettyPrinted, .sortedKeys]

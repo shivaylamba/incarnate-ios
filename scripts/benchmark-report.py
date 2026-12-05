@@ -21,7 +21,7 @@ def main(path):
     data = json.load(open(path))
     device = data.get("device", {})
     print(f"# Incarnate on-device benchmark\n\nDevice `{device.get('model', '?')}`, {device.get('system', '?')}, "
-          f"{device.get('physicalMemoryMB', '?')} MB RAM. Started {data.get('startedAt', '?')}.\n")
+          f"{device.get('physicalMemoryMB', '?')} MB RAM, build `{device.get('appBuild', '?')}`. Started {data.get('startedAt', '?')}.\n")
 
     audio = data.get("audio", [])
     if audio:
@@ -49,6 +49,21 @@ def main(path):
                       f"{pct((score.get('diarizationError') or {}).get('rate'))} | {', '.join(coverage.get('missedSpeakers', [])) or 'none'} | "
                       f"{', '.join(coverage.get('extraSpeakers', [])) or 'none'} | {num(score.get('medianStartErrorMs'), '{:.0f} ms')} | "
                       f"{score.get('recoveredFillers', 0)}/{score.get('referenceFillers', 0)} |")
+        comparisons = [(run['fixture'], run['asrComparison']) for run in audio if run.get("asrComparison")]
+        if comparisons:
+            print("\n## Speech recognition: same recording, every system vs the best available reference\n")
+            print("Reference order: human-verified (`<clip>.reference.txt`), synthetic gold, AssemblyAI, Deepgram. "
+                  "Both sides normalised the same way (case, punctuation, numbers up to twenty, common contractions).\n")
+            print("| Clip | System | Reference | WER | WER without fillers | Substitutions / deletions / insertions | ASR s |")
+            print("|---|---|---|---|---|---|---|")
+            for clip, comparison in comparisons:
+                primary = comparison.get("primaryReference")
+                rows = [r for r in comparison.get("rows", []) if r["reference"] == primary]
+                rows.sort(key=lambda r: r["wordErrorWithoutFillers"].get("rate") if r["wordErrorWithoutFillers"].get("rate") is not None else 9)
+                for r in rows:
+                    w = r["wordError"]
+                    print(f"| {clip} | {r['system']} | {r['reference']} | {pct(w.get('rate'))} | {pct(r['wordErrorWithoutFillers'].get('rate'))} | "
+                          f"{w['substitutions']} / {w['deletions']} / {w['insertions']} | {num(r.get('seconds'))} |")
         agreements = [(run['fixture'], s, a) for run in audio for s, a in (run.get("referenceAgreement") or {}).items()]
         if agreements:
             print("\n## Findings from our transcript vs findings from the reference transcript (same model)\n")

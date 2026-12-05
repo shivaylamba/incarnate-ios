@@ -24,15 +24,46 @@ public enum PitchAnalysis {
             }
             let coverage = eligible > 0 ? Double(pitches.count) / Double(eligible) : nil
             var spread: Double?
-            if pitches.count >= 25, let coverage, coverage >= 0.30 {
-                let sorted = pitches.sorted()
-                let p10 = sorted[Int(Double(sorted.count - 1) * 0.1)]
-                let p90 = sorted[Int(Double(sorted.count - 1) * 0.9)]
-                spread = 12 * log2(p90 / p10)
+            let corrected = cleaned(pitches)
+            if corrected.count >= 25, let coverage, coverage >= 0.30 {
+                spread = PitchAnalysis.spread(corrected)
             }
             return DeliveryMetric(name: "Pitch spread", speakerId: speaker, value: spread, unit: "semitones",
-                                  denominator: Double(eligible), coverage: coverage, method: method,
+                                  denominator: Double(eligible), coverage: coverage, method: method + " · octave-corrected",
                                   unavailable: spread == nil ? "Insufficient confident non-overlapping voiced frames" : nil)
+        }
+    }
+
+    /// p10–p90 range in semitones.
+    public static func spread(_ pitches: [Double]) -> Double? {
+        guard pitches.count >= 2 else { return nil }
+        let sorted = pitches.sorted()
+        let p10 = sorted[Int(Double(sorted.count - 1) * 0.1)]
+        let p90 = sorted[Int(Double(sorted.count - 1) * 0.9)]
+        return 12 * log2(p90 / p10)
+    }
+
+    /// Autocorrelation trackers briefly lock onto half or double the true pitch ("octave errors"); a few
+    /// such frames stretch the p10–p90 range by up to 12 semitones each way, which is how a 26-semitone
+    /// "spread" appeared in testing. Each frame is compared with the median of its 9-frame neighbourhood
+    /// (about 180 ms): a frame within 3 semitones of an octave above or below it is folded back. A real,
+    /// sustained change of register moves the local median with it and is kept. Frames that then jump
+    /// more than 4 semitones from both neighbours are dropped as isolated glitches. Input is in time order.
+    public static func cleaned(_ pitches: [Double]) -> [Double] {
+        guard pitches.count >= 5 else { return pitches }
+        let folded = pitches.indices.map { i -> Double in
+            let window = pitches[max(0, i - 4)...min(pitches.count - 1, i + 4)].sorted()
+            let local = window[window.count / 2]
+            let offset = 12 * log2(pitches[i] / local)
+            if abs(offset - 12) < 3 { return pitches[i] / 2 }
+            if abs(offset + 12) < 3 { return pitches[i] * 2 }
+            return pitches[i]
+        }
+        func jump(_ a: Double, _ b: Double) -> Double { abs(12 * log2(a / b)) }
+        return folded.indices.compactMap { i in
+            let previous = i > 0 ? jump(folded[i], folded[i - 1]) : 0
+            let next = i + 1 < folded.count ? jump(folded[i], folded[i + 1]) : 0
+            return previous > 4 && next > 4 ? nil : folded[i]
         }
     }
 

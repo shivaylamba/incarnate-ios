@@ -21,7 +21,7 @@ public enum LoopReconciliation {
 
     public static func reconcile(_ findings: [Finding], segments: [Segment]) -> [Finding] {
         let index = Dictionary(segments.enumerated().map { ($1.id, $0) }, uniquingKeysWith: { a, _ in a })
-        return findings.map { finding in
+        let reconciled: [Finding] = findings.map { finding in
             var finding = finding
             if finding.status == .resolved, finding.kind == .commitment || finding.kind == .actionItem,
                finding.validation != closedMarker, !completionReported(finding, segments: segments, index: index) {
@@ -36,6 +36,11 @@ public enum LoopReconciliation {
             switch finding.kind {
             case .commitment, .actionItem:
                 if let row = completion(of: finding, in: later, firstRow: last + 1) { return closed(finding, by: row) }
+                // A request the owner turns down in their next reply ("I'd rather not take that on") is not pending.
+                if finding.kind == .actionItem, let owner = finding.ownerSpeakerId,
+                   let reply = later.first(where: { $0.speakerId == owner }), SemanticPipeline.isRefusal(reply.rawText) {
+                    return closed(finding, by: reply, status: .superseded)
+                }
             case .openQuestion:
                 let askers = Set(rows.map { segments[$0].speakerId })
                 let question = finding.evidence.map(\.quote).joined(separator: " ") + " " + finding.description
@@ -45,14 +50,39 @@ public enum LoopReconciliation {
             }
             return finding
         }
+        return supersedingDecisions(reconciled, index: index, segments: segments)
     }
 
-    static func closed(_ finding: Finding, by row: Segment) -> Finding {
+    static let changeMarkers = ["instead", "change of plan", "rather than", "not going with", "switch to", "switching to",
+                                "changed our mind", "scrap that", "no longer"]
+
+    /// An open decision replaced by a later one about the same thing ("Launch the pilot in Berlin first" ...
+    /// "change of plan, we'll launch the pilot in Lisbon instead"). Within one chunk the model marks this
+    /// itself; across chunks it cannot see the earlier decision, so it is done here.
+    static func supersedingDecisions(_ findings: [Finding], index: [String: Int], segments: [Segment]) -> [Finding] {
+        func rows(_ f: Finding) -> [Int] { f.evidence.compactMap { index[$0.segmentId] } }
+        func content(_ text: String) -> Set<String> {
+            Set(WordFrequency.words(text).filter { !WordFrequency.commonWords.contains($0) && $0.count > 2 })
+        }
+        return findings.map { earlier in
+            guard earlier.kind == .decision, earlier.status.isSurfaced, let end = rows(earlier).max() else { return earlier }
+            let earlierWords = content(earlier.description + " " + earlier.evidence.map(\.quote).joined(separator: " "))
+            let replacement = findings.first { later in
+                guard later.kind == .decision, later.status.isSurfaced, let start = rows(later).min(), start > end else { return false }
+                let text = (later.description + " " + later.evidence.map(\.quote).joined(separator: " ")).lowercased()
+                return changeMarkers.contains { text.contains($0) } && earlierWords.intersection(content(text)).count >= 2
+            }
+            guard let replacement, let first = rows(replacement).min() else { return earlier }
+            return closed(earlier, by: segments[first], status: .superseded)
+        }
+    }
+
+    static func closed(_ finding: Finding, by row: Segment, status: FindingStatus = .resolved) -> Finding {
         var evidence = finding.evidence
         let quote = row.rawText.split(whereSeparator: \.isWhitespace).joined(separator: " ")
         if !evidence.contains(where: { $0.segmentId == row.id }) { evidence.append(Evidence(segmentId: row.id, quote: quote)) }
         var copy = Finding(kind: finding.kind, description: finding.description, ownerSpeakerId: finding.ownerSpeakerId,
-                           dueText: finding.dueText, status: .resolved, evidence: evidence)
+                           dueText: finding.dueText, status: status, evidence: evidence)
         copy.validation = closedMarker
         return copy
     }

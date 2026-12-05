@@ -23,6 +23,8 @@ public struct FillerProfile: Codable, Sendable {
         public let relativeToOthers: Double?
         /// Found by frequency rather than from the predefined filler and marker lists.
         public let discovered: Bool
+        /// One of the user's own custom phrases (always listed once said).
+        public let custom: Bool
         public var fillerShare: Double? {
             fillerUses + legitimateUses > 0 ? Double(fillerUses) / Double(fillerUses + legitimateUses) : nil
         }
@@ -45,6 +47,12 @@ public struct FillerProfile: Codable, Sendable {
     private var reviews: [String: Review] = [:]
     public var minimumSessions = 3
     public var minimumWords = 500
+    /// Longest phrase considered for discovery (default 5 words; nil in profiles saved before this option).
+    public var maxPhraseWords: Int?
+    /// Phrases the user wants tracked regardless of frequency, any length ("at the end of the day").
+    public var customPhrases: [String]?
+    var phraseLimit: Int { min(8, max(1, maxPhraseWords ?? 5)) }
+    var customTargets: [[String]] { (customPhrases ?? []).map { WordFrequency.words($0) }.filter { !$0.isEmpty } }
     public var sessionCount: Int { sessions.count }
     public var wordCount: Int { sessions.reduce(0) { $0 + $1.words } }
     public var ready: Bool { sessionCount >= max(2, minimumSessions) && wordCount >= max(1, minimumWords) }
@@ -62,7 +70,7 @@ public struct FillerProfile: Codable, Sendable {
             let words = BehaviorAnalysis.words(segment.rawText)
             othersWords += words.count
             for start in words.indices {
-                for length in 1...min(3, words.count - start) {
+                for length in 1...min(phraseLimit, words.count - start) {
                     othersCounts[words[start..<(start + length)].joined(separator: " "), default: 0] += 1
                 }
             }
@@ -70,7 +78,7 @@ public struct FillerProfile: Codable, Sendable {
         for segment in conversation.segments where segment.speakerId == confirmedSpeaker {
             let tokens = FillerUsage.tokens(segment)
             for start in tokens.indices {
-                for length in 1...min(3, tokens.count - start) {
+                for length in 1...min(max(phraseLimit, customTargets.map(\.count).max() ?? 0), tokens.count - start) {
                     let phrase = tokens[start..<(start + length)].map(\.word).joined(separator: " ")
                     let kind = FillerUsage.classify(tokens, start: start, length: length)
                     guard kind != .unclear else { continue }
@@ -92,7 +100,7 @@ public struct FillerProfile: Codable, Sendable {
             let words = BehaviorAnalysis.words(segment.rawText)
             total += words.count
             for start in words.indices {
-                for length in 1...min(3, words.count - start) {
+                for length in 1...min(max(phraseLimit, customTargets.map(\.count).max() ?? 0), words.count - start) {
                     let phrase = words[start..<(start + length)].joined(separator: " ")
                     counts[phrase, default: 0] += 1
                     if examples[phrase] == nil {
@@ -136,10 +144,12 @@ public struct FillerProfile: Codable, Sendable {
         }
         return counts.compactMap { phrase, count -> Candidate? in
             let containing = support[phrase, default: 0]
-            guard containing >= 2, count >= 3 else { return nil }
             let words = phrase.split(separator: " ").map(String.init)
+            let customPhrase = customTargets.contains { $0 == words }
+            guard customPhrase || (containing >= 2 && count >= 3) else { return nil }
             guard !words.contains(where: { Int($0) != nil }) else { return nil }
-            let known = Self.seeds.contains(phrase) || FillerUsage.hesitations.contains(phrase) || FillerUsage.markers.contains(phrase)
+            let isCustom = customTargets.contains { $0.joined(separator: " ") == phrase }
+            let known = isCustom || Self.seeds.contains(phrase) || FillerUsage.hesitations.contains(phrase) || FillerUsage.markers.contains(phrase)
             let pair = usage[phrase] ?? [0, 0]
             let userRate = Double(count) / Double(max(1, wordCount))
             let relative: Double? = othersWords > 0
@@ -160,8 +170,9 @@ public struct FillerProfile: Codable, Sendable {
                              fillerUses: pair[0], legitimateUses: pair[1],
                              fillerExamples: Array(examples.map { $0[0] }.filter { !$0.isEmpty }.prefix(3)),
                              legitimateExamples: Array(examples.map { $0[1] }.filter { !$0.isEmpty }.prefix(3)),
-                             relativeToOthers: relative, discovered: !known)
+                             relativeToOthers: relative, discovered: !known, custom: isCustom)
         }.sorted {
+            if $0.custom != $1.custom { return $0.custom }
             if $0.seeded != $1.seeded { return $0.seeded }
             if ($0.fillerUses > 0) != ($1.fillerUses > 0) { return $0.fillerUses > 0 }
             if $0.sessions != $1.sessions { return $0.sessions > $1.sessions }

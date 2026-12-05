@@ -195,3 +195,35 @@ private struct RelabelProvider: ConversationReasoningProvider {
         ])
     }
 }
+
+struct ProgressiveResultTests {
+    /// Long transcripts are analysed in chunks; findings from finished chunks are reported before the end.
+    @Test func partialFindingsArriveBeforeTheFinalReport() async throws {
+        let rows = (1...40).map { "A: I will send report number \($0) to the finance team on Friday morning." }.joined(separator: "\n")
+        let conversation = try Conversation.imported(Data(rows.utf8), isJSON: false)
+        let collector = Collector()
+        let report = try await SemanticPipeline.run(conversation, provider: EchoCommitments(), partial: { await collector.add($0.count) })
+        let counts = await collector.counts
+        #expect(report.chunksProcessed > 1)
+        #expect(counts.count == report.chunksProcessed - 1)
+        #expect(counts == counts.sorted())
+        #expect((counts.last ?? 0) < report.findings.count)
+    }
+}
+
+private actor Collector {
+    var counts: [Int] = []
+    func add(_ count: Int) { counts.append(count) }
+}
+
+/// Reports every row as the speaker's own commitment, quoting it exactly.
+private struct EchoCommitments: ConversationReasoningProvider {
+    let modelName = "Echo test double"
+    let inputBudget = 300
+    func readiness() async -> String? { nil }
+    func analyze(chunk: TranscriptChunk, options: ReasoningOptions) async throws -> ChunkFindings {
+        ChunkFindings(findings: chunk.turns.map {
+            Finding(kind: .commitment, description: $0.text, ownerSpeakerId: $0.speaker, evidence: [Evidence(segmentId: $0.id, quote: $0.text)])
+        })
+    }
+}

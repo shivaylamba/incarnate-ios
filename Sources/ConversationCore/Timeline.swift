@@ -279,6 +279,34 @@ public enum BehaviorAnalysis {
                    unavailable: "No overlap-capable speaker timeline")
         }
 
+        // Conversation-level statistics (validated in ConversationMetricTests against hand-computed values).
+        let occupied = Double(occupancy.reduce(0) { $0 + $1.length })
+        if let duration, duration > 0, occupied > 0 {
+            metric("Speech", nil, occupied * 100 / duration, "% of recording", denominator: duration,
+                   method: "Union of all speakers' activity / source duration")
+            metric("Turns per minute", nil, Double(ordered.count) / (duration / 60_000), "turns/min",
+                   denominator: duration / 60_000, method: "Turn onsets (merge rule above) / source minutes")
+        } else {
+            for (name, unit) in [("Speech", "% of recording"), ("Turns per minute", "turns/min")] {
+                metric(name, nil, nil, unit, method: "Speaker activity / source duration",
+                       unavailable: "Needs timed speaker activity and a source duration")
+            }
+        }
+        if hasActivity, occupied > 0 {
+            let overlapped = Double(timeline.overlap().reduce(0) { $0 + $1.length })
+            metric("Overlap share", nil, overlapped * 100 / occupied, "% of speech", denominator: occupied,
+                   method: "Time with two or more speakers / time with any speaker")
+        }
+        let silences = zip(occupancy, occupancy.dropFirst()).map { $1.startMs - $0.endMs }.filter { $0 >= 250 }.sorted()
+        if !silences.isEmpty {
+            let middle = silences.count / 2
+            let median = silences.count.isMultiple(of: 2) ? Double(silences[middle - 1] + silences[middle]) / 2 : Double(silences[middle])
+            metric("Median pause", nil, median, "ms", denominator: Double(silences.count),
+                   method: "Silences of 250 ms or more between anyone's speech")
+            metric("Mean pause", nil, Double(silences.reduce(0, +)) / Double(silences.count), "ms",
+                   denominator: Double(silences.count), method: "Silences of 250 ms or more between anyone's speech")
+        }
+
         let phrases = [["you", "know"], ["i", "mean"], ["um"], ["uh"], ["erm"], ["hmm"]]
         var fillers = 0, repetitions = 0, restarts = 0
         var timedPairs = 0

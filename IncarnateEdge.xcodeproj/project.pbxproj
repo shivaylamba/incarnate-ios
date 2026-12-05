@@ -7,6 +7,8 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		01E3894E64FF938ECF3C895F /* CloudReasoning.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1424F27E250CC7A7587CE2C2 /* CloudReasoning.swift */; };
+		5BB2DB31D5F4CF6F31AE13CC /* Recordings.swift in Sources */ = {isa = PBXBuildFile; fileRef = 877961F0B387B67C38428310 /* Recordings.swift */; };
 		A1B2C3D4E5F60718293A4B5C /* SelfTest.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4E5F60718293A4B5D /* SelfTest.swift */; };
 		022FCCE5AD888199968ECEA6 /* IncarnateEdgeApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = E21751960221F318122DB59F /* IncarnateEdgeApp.swift */; };
 		0E7864195215B176AE0A8277 /* libc++.tbd in Frameworks */ = {isa = PBXBuildFile; fileRef = B10D73DBE60830E450A3865D /* libc++.tbd */; };
@@ -22,10 +24,14 @@
 		EDDB178211F8F8C81242E044 /* Meeting.txt in Resources */ = {isa = PBXBuildFile; fileRef = 9E4BF7EE6735D45C4B008B2B /* Meeting.txt */; };
 		6BDB72681800C82A674AD476 /* DeviceRegressionGold.json in Resources */ = {isa = PBXBuildFile; fileRef = A34D2D08B4972104972B331D /* DeviceRegressionGold.json */; };
 		2FA778E22DA53855080AEA40 /* HeldOutGold.json in Resources */ = {isa = PBXBuildFile; fileRef = D25871A4DF5334FE4305DF50 /* HeldOutGold.json */; };
+		0847E086250A4BF28DF62430 /* BuildInfo.json in Resources */ = {isa = PBXBuildFile; fileRef = D7636A9A3E5BD51DDBAF120E /* BuildInfo.json */; };
+		85A2176077D112A7FD94EFE1 /* LoopsRegressionGold.json in Resources */ = {isa = PBXBuildFile; fileRef = 903B32B66CFEB61D3810E751 /* LoopsRegressionGold.json */; };
 		F6FFCC30458406BD745E6B8F /* TranscriptGold.json in Resources */ = {isa = PBXBuildFile; fileRef = 9ECDDF9008BC5C1D81B0ED5B /* TranscriptGold.json */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
+		1424F27E250CC7A7587CE2C2 /* CloudReasoning.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CloudReasoning.swift; sourceTree = "<group>"; };
+		877961F0B387B67C38428310 /* Recordings.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Recordings.swift; sourceTree = "<group>"; };
 		A1B2C3D4E5F60718293A4B5D /* SelfTest.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SelfTest.swift; sourceTree = "<group>"; };
 		3123085B3FBFAC93A0FCEE44 /* LlamaRuntime.xcframework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.xcframework; name = LlamaRuntime.xcframework; path = .local/LlamaRuntime.xcframework; sourceTree = "<group>"; };
 		624EFA0D6E2CB6B63563CB90 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
@@ -36,6 +42,8 @@
 		9E4BF7EE6735D45C4B008B2B /* Meeting.txt */ = {isa = PBXFileReference; lastKnownFileType = text; path = Meeting.txt; sourceTree = "<group>"; };
 		A34D2D08B4972104972B331D /* DeviceRegressionGold.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; path = DeviceRegressionGold.json; sourceTree = "<group>"; };
 		D25871A4DF5334FE4305DF50 /* HeldOutGold.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; path = HeldOutGold.json; sourceTree = "<group>"; };
+		D7636A9A3E5BD51DDBAF120E /* BuildInfo.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; path = BuildInfo.json; sourceTree = "<group>"; };
+		903B32B66CFEB61D3810E751 /* LoopsRegressionGold.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; path = LoopsRegressionGold.json; sourceTree = "<group>"; };
 		9ECDDF9008BC5C1D81B0ED5B /* TranscriptGold.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; path = TranscriptGold.json; sourceTree = "<group>"; };
 		9FD30C4F70C7867B1523579C /* Reasoning.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Reasoning.swift; sourceTree = "<group>"; };
 		B10D73DBE60830E450A3865D /* libc++.tbd */ = {isa = PBXFileReference; lastKnownFileType = "sourcecode.text-based-dylib-definition"; name = "libc++.tbd"; path = "usr/lib/libc++.tbd"; sourceTree = SDKROOT; };
@@ -100,6 +108,8 @@
 				D295DD3A34AC71F52D4E5700 /* AudioModels.sha256 */,
 				A34D2D08B4972104972B331D /* DeviceRegressionGold.json */,
 				D25871A4DF5334FE4305DF50 /* HeldOutGold.json */,
+				D7636A9A3E5BD51DDBAF120E /* BuildInfo.json */,
+				903B32B66CFEB61D3810E751 /* LoopsRegressionGold.json */,
 				9E4BF7EE6735D45C4B008B2B /* Meeting.txt */,
 				9ECDDF9008BC5C1D81B0ED5B /* TranscriptGold.json */,
 			);
@@ -114,6 +124,8 @@
 				624EFA0D6E2CB6B63563CB90 /* Info.plist */,
 				9FD30C4F70C7867B1523579C /* Reasoning.swift */,
 				A1B2C3D4E5F60718293A4B5D /* SelfTest.swift */,
+				877961F0B387B67C38428310 /* Recordings.swift */,
+				1424F27E250CC7A7587CE2C2 /* CloudReasoning.swift */,
 			);
 			path = App;
 			sourceTree = "<group>";
@@ -192,6 +204,8 @@
 				9DF169CAF31A6FB2B27B7A98 /* AudioModels.sha256 in Resources */,
 				6BDB72681800C82A674AD476 /* DeviceRegressionGold.json in Resources */,
 				2FA778E22DA53855080AEA40 /* HeldOutGold.json in Resources */,
+				0847E086250A4BF28DF62430 /* BuildInfo.json in Resources */,
+				85A2176077D112A7FD94EFE1 /* LoopsRegressionGold.json in Resources */,
 				EDDB178211F8F8C81242E044 /* Meeting.txt in Resources */,
 				F6FFCC30458406BD745E6B8F /* TranscriptGold.json in Resources */,
 			);
@@ -208,6 +222,8 @@
 				022FCCE5AD888199968ECEA6 /* IncarnateEdgeApp.swift in Sources */,
 				6DAF6B256190C8AEE7384CB4 /* Reasoning.swift in Sources */,
 				A1B2C3D4E5F60718293A4B5C /* SelfTest.swift in Sources */,
+				5BB2DB31D5F4CF6F31AE13CC /* Recordings.swift in Sources */,
+				01E3894E64FF938ECF3C895F /* CloudReasoning.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

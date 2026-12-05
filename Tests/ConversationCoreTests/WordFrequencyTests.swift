@@ -28,3 +28,34 @@ struct WordFrequencyTests {
         #expect(trigrams.contains { $0.phrase == "you know the" })
     }
 }
+
+struct LongPhraseTests {
+    @Test func phrasesLongerThanThreeWordsAndCustomPhrases() {
+        let conversation = Conversation(segments: [
+            Segment(id: "s001", speakerId: "A", rawText: "At the end of the day, we ship. At the end of the day it works."),
+            Segment(id: "s002", speakerId: "B", rawText: "To be honest, at the end of the day I agree."),
+        ])
+        let fives = WordFrequency.counts(conversation, length: 5, hideCommon: false)
+        #expect(fives.first == WordFrequency.Entry(phrase: "at the end of the", count: 3, bySpeaker: ["A": 2, "B": 1]))
+        let custom = WordFrequency.customCounts(conversation, phrases: ["At the end of the day", "to be honest", "moving forward"])
+        #expect(custom.map(\.phrase) == ["at the end of the day", "to be honest", "moving forward"])
+        #expect(custom.map(\.count) == [3, 1, 0])
+        #expect(WordFrequency.customCounts(conversation, phrases: ["to be honest"], speaker: "A").first?.count == 0)
+    }
+
+    @Test func customPhrasesAreTrackedInTheFillerProfile() throws {
+        var profile = FillerProfile()
+        profile.minimumSessions = 2
+        profile.minimumWords = 10
+        profile.customPhrases = ["at the end of the day"]
+        for index in 1...2 {
+            try profile.add(Conversation(segments: [
+                Segment(id: "a", speakerId: "A", rawText: "We ship on Friday, at the end of the day, it is fine and ready."),
+                Segment(id: "b", speakerId: "B", rawText: "Sounds good to me, the release looks fine."),
+            ]), confirmedSpeaker: "A", sourceKey: "\(index)")
+        }
+        let candidate = try #require(profile.candidates.first)
+        #expect(candidate.phrase == "at the end of the day" && candidate.custom)
+        #expect(candidate.fillerUses == 2)   // set off by commas both times
+    }
+}

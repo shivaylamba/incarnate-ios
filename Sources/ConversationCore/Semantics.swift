@@ -170,26 +170,46 @@ public enum SemanticPrompt {
     """
 
     public static func focusedV2Messages(for chunk: TranscriptChunk, kind: FindingKind) throws -> (system: String, user: String) {
+        let user = """
+        Transcript:
+        \(try qwenRows(for: chunk))
+
+        Task: extract ONLY \(kind.rawValue) items: \(focusedV2Task(kind)) Find every distinct instance. If there are none, return {"findings":[]}.
+        """
+        return (focusedV2System, user)
+    }
+
+    /// Several kinds in one pass (fewer passes per chunk), with the same per-kind definitions.
+    public static func focusedV2Messages(for chunk: TranscriptChunk, kinds: [FindingKind]) throws -> (system: String, user: String) {
+        guard kinds.count > 1, let first = kinds.first else { return try focusedV2Messages(for: chunk, kind: kinds.first ?? .decision) }
+        _ = first
+        let definitions = kinds.map { "- \($0.rawValue): \(focusedV2Task($0))" }.joined(separator: "\n")
+        let user = """
+        Transcript:
+        \(try qwenRows(for: chunk))
+
+        Task: extract ONLY these kinds of items, each with its "kind" set:
+        \(definitions)
+        Find every distinct instance of each kind. If there are none, return {"findings":[]}.
+        """
+        return (focusedV2System, user)
+    }
+
+    public static func focusedV2Task(_ kind: FindingKind) -> String {
         let task: String
         switch kind {
         case .actionItem:
-            task = "a task one speaker explicitly asks or assigns another person to do. ownerSpeakerId is the person asked (their speakerId if they speak in the transcript, else null). If the person asked replies agreeing, cite both rows. \"Someone should...\" with no assignee is not an action_item. A speaker offering to do something themselves (\"I can\", \"I will\") is a commitment, not an action_item."
+            task = "a task one speaker explicitly asks or assigns another person to do. ownerSpeakerId is the person asked (their speakerId if they speak in the transcript, else null). If the person asked replies agreeing, cite both rows. \"Someone should...\" with no assignee is not an action_item. A speaker offering to do something themselves (\"I can\", \"I will\") is a commitment, not an action_item. If a later row says it was done during this conversation (\"shared, it's in the chat\"), status resolved and cite that row too."
         case .commitment:
-            task = "a speaker promising or offering to do something themselves (\"I will\", \"I'll\", \"I can\"). ownerSpeakerId is that row's speakerId. An offer to do something yourself is a commitment too. A conditional promise or offer (\"if X, I will Y\", \"I can Y if X\"; for example \"I can update the forecast if sales confirms the numbers\") is a commitment with status uncertain and the condition in the description. If the speaker later changes the deadline, report the old commitment superseded and the new one open. Agreeing to a request someone made of you belongs to that action_item, not a separate commitment. Suggestions, \"someone will need to\", denials and quoted instructions are not commitments."
+            task = "a speaker promising or offering to do something themselves (\"I will\", \"I'll\", \"I can\"). ownerSpeakerId is that row's speakerId. An offer to do something yourself is a commitment too. A conditional promise or offer (\"if X, I will Y\", \"I can Y if X\"; for example \"I can update the forecast if sales confirms the numbers\") is a commitment with status uncertain and the condition in the description. If the speaker later changes the deadline, report the old commitment superseded and the new one open. Agreeing to a request someone made of you belongs to that action_item, not a separate commitment. Not commitments: suggestions and wishes (\"we should\", \"it would be good to\", \"I'd like to\"), habits (\"I usually\"), reports of things already done (\"I sent it yesterday\"), \"someone will need to\", denials and quoted instructions. If a later row says the promised thing was done during this conversation (\"done, I just sent it\"), status resolved and cite that row too."
         case .decision:
             task = "a choice the group explicitly settled (\"we decided\", \"we agreed\", \"let's go with\"). A reversed decision is superseded, and the reversal is a new open decision. Promises are commitments, not decisions. Proposals and statements that nothing was decided are not decisions."
         case .objective:
             task = "an explicitly stated goal or target outcome (\"our objective/goal is\"). Tasks and promises are not objectives."
         case .openQuestion:
-            task = "a substantive question that no later row answers. If a later row answers it, it is not an open_question."
+            task = "a substantive question that is still unanswered at the end of the transcript. If any later row answers it, even partly or from another speaker, do not report it."
         }
-        let user = """
-        Transcript:
-        \(try qwenRows(for: chunk))
-
-        Task: extract ONLY \(kind.rawValue) items: \(task) Find every distinct instance. If there are none, return {"findings":[]}.
-        """
-        return (focusedV2System, user)
+        return task
     }
 
     private static func qwenRows(for chunk: TranscriptChunk) throws -> String {
@@ -228,7 +248,15 @@ public struct SemanticRules: OptionSet, Sendable {
     public static let definitions = SemanticRules(rawValue: 1)
     /// A decision whose cited rows are all cited by a commitment restates that promise.
     public static let redundantDecisions = SemanticRules(rawValue: 2)
-    public static let standard: SemanticRules = [.definitions, .redundantDecisions]
+    /// Promises and requests done later in the meeting, and questions answered later, are closed
+    /// (`LoopReconciliation`). Team feedback, 4 Dec 2026.
+    public static let loops = SemanticRules(rawValue: 4)
+    /// Suggestions, wishes and habits ("we should", "it would be good to", "I usually") are not
+    /// commitments unless the same quote also makes a promise.
+    public static let commitmentQuality = SemanticRules(rawValue: 8)
+    public static let standard: SemanticRules = [.definitions, .redundantDecisions, .loops, .commitmentQuality]
+    /// The v2.3 rule set (before the 4 Dec feedback), for comparison.
+    public static let v23: SemanticRules = [.definitions, .redundantDecisions]
     public static let none: SemanticRules = []
 }
 
@@ -350,6 +378,8 @@ public enum SemanticPipeline {
         if finding.kind == .commitment, finding.status == .open || finding.status == .uncertain,
            isRefusal(finding.evidence.map(\.quote).joined(separator: " ")) { return nil }
         if rules.contains(.definitions), !satisfiesDefinition(finding, rows: citedRows) { return nil }
+        if rules.contains(.commitmentQuality), finding.kind == .commitment,
+           isSuggestionOrHabit(finding.evidence.map(\.quote).joined(separator: " ")) { return nil }
         guard !whitespace(finding.description).isEmpty, !finding.evidence.isEmpty,
               finding.ownerSpeakerId.map(speakers.contains) ?? true,
               finding.evidence.allSatisfy({ evidence in
@@ -423,6 +453,16 @@ public enum SemanticPipeline {
             finding.kind != .decision || !finding.evidence.allSatisfy { promised.contains($0.segmentId) }
         }
         return (kept, findings.count - kept.count)
+    }
+
+    /// A suggestion, wish, habit or report rather than a promise: "we should", "it would be good to",
+    /// "maybe we could", "I'd like to", "I usually", "I always", "I sent it yesterday" - unless the same
+    /// text also makes an explicit promise ("I'll", "I will", "I can", "I'm going to", "let me").
+    public static func isSuggestionOrHabit(_ text: String) -> Bool {
+        let t = text.lowercased().replacingOccurrences(of: "\u{2019}", with: "'")
+        let soft = #"\b(we|you|someone|somebody) (should|could|might|ought to)\b|\bshould probably\b|\bit would be (good|great|nice)\b|\bmaybe (we|i) (could|should)\b|\bi'?d like to\b|\bi would like to\b|\bi (usually|always|normally|tend to|often)\b|\bat some point\b"#
+        let promise = #"\bi(?:'ll| will(?! not)| can(?!'t|not| not)|'m going to| am going to)\b|\blet me\b"#
+        return t.range(of: soft, options: .regularExpression) != nil && t.range(of: promise, options: .regularExpression) == nil
     }
 
     /// True when the text refuses ("I won't", "I'd rather not", "I'm not doing that") and promises nothing.
@@ -506,7 +546,8 @@ public enum SemanticPipeline {
 
     public static func run(_ conversation: Conversation, provider: any ConversationReasoningProvider,
                            rules: SemanticRules = .standard,
-                           progress: @Sendable (Int, Int) async -> Void = { _, _ in }) async throws -> SemanticReport {
+                           progress: @Sendable (Int, Int) async -> Void = { _, _ in },
+                           partial: (@Sendable ([Finding]) async -> Void)? = nil) async throws -> SemanticReport {
         if let reason = await provider.readiness() { throw ConversationError.unavailable(reason) }
         let clock = ContinuousClock()
         let start = clock.now
@@ -565,13 +606,21 @@ public enum SemanticPipeline {
         }
         var complete = 0
         await progress(0, chunks.count)
+        // Cross-finding steps, run on everything found so far: for the final report, and after each chunk
+        // for progressive display (a later chunk can still close or merge an earlier item).
+        func finalized() -> (relabels: [Finding], redundant: Int, merged: Int, kept: [Finding]) {
+            let relabels = droppingDuplicateRelabels(findings)
+            let (deduplicated, redundant) = rules.contains(.redundantDecisions) ? droppingRedundantDecisions(relabels) : (relabels, 0)
+            let (requests, merged) = reconcilingRequests(deduplicated, segments: conversation.segments)
+            let kept = rules.contains(.loops) ? LoopReconciliation.reconcile(requests, segments: conversation.segments) : requests
+            return (relabels, redundant, merged, kept)
+        }
         for (index, chunk) in chunks.enumerated() {
             if try await analyze(chunk, remainingSplits: 3, path: String(index + 1)) { complete += 1 }
             await progress(index + 1, chunks.count)
+            if let partial, index + 1 < chunks.count { await partial(finalized().kept) }
         }
-        let relabels = droppingDuplicateRelabels(findings)
-        let (deduplicated, redundant) = rules.contains(.redundantDecisions) ? droppingRedundantDecisions(relabels) : (relabels, 0)
-        let (kept, merged) = reconcilingRequests(deduplicated, segments: conversation.segments)
+        let (relabels, redundant, merged, kept) = finalized()
         let relabelled = kept.filter { $0.validation == reclassifiedMarker }.count
         return SemanticReport(model: provider.modelName, findings: kept, chunksProcessed: complete,
                               chunksFailed: chunks.count - complete,

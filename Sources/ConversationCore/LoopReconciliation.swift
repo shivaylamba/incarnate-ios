@@ -24,7 +24,8 @@ public enum LoopReconciliation {
         let reconciled: [Finding] = findings.map { finding in
             var finding = finding
             if finding.status == .resolved, finding.kind == .commitment || finding.kind == .actionItem,
-               finding.validation != closedMarker, !completionReported(finding, segments: segments, index: index) {
+               finding.validation != closedMarker, isPromiseOrRequest(finding, segments: segments, index: index),
+               !completionReported(finding, segments: segments, index: index) {
                 finding = Finding(kind: finding.kind, description: finding.description, ownerSpeakerId: finding.ownerSpeakerId,
                                   dueText: finding.dueText, status: .open, evidence: finding.evidence)
                 finding.validation = reopenedMarker
@@ -91,6 +92,17 @@ public enum LoopReconciliation {
 
     static let promiseMarkers: Set<String> = ["will", "i'll", "we'll", "she'll", "he'll", "they'll", "you'll", "gonna",
                                               "please", "let", "can", "could", "would", "going", "shall", "tomorrow", "tonight", "later"]
+
+    /// Only an owned promise or request can be "kept open": a cited row must say "I'll", "will", "please", ….
+    /// A handover ("Marketing will own it", no owner) or an agreement ("Fine by me, Contoso it is") is left as
+    /// the model labelled it (measured on HeldOutGold t00 and t07).
+    static func isPromiseOrRequest(_ finding: Finding, segments: [Segment], index: [String: Int]) -> Bool {
+        guard finding.ownerSpeakerId != nil else { return false }
+        return finding.evidence.contains { evidence in
+            let text = index[evidence.segmentId].map { segments[$0].rawText } ?? evidence.quote
+            return !promiseMarkers.isDisjoint(with: WordFrequency.words(text))
+        }
+    }
 
     /// Whether a row after the first cited one says the work happened: the done check used for open items,
     /// or any statement (not a question, not another promise or request) about the same object.

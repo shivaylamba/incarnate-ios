@@ -12,3 +12,4 @@ xcuserdata/
 DerivedData-*/
 __pycache__/
 .build-eval/
+.build-eval2/

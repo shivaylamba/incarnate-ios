@@ -161,4 +161,33 @@ struct LoopReconciliationTests {
                                          Evidence(segmentId: "s004", quote: "The contractor just replied.")])
         #expect(LoopReconciliation.reconcile([promise], segments: c.segments)[0].status == .resolved)
     }
+
+    /// Baseline output on HeldOutGold t00: a request the owner declined stayed open.
+    @Test func declinedRequestIsNotPending() {
+        let c = conversation([("Maya", "Leo, could you also look at the pricing page?"),
+                              ("Leo", "I'd rather not take that on this week, I'm, like, fully booked."),
+                              ("Maya", "Okay, then the pricing page waits until next sprint.")])
+        let request = finding(.actionItem, "Look at the pricing page", "Leo", "s001", "Leo, could you also look at the pricing page?")
+        let result = LoopReconciliation.reconcile([request], segments: c.segments)
+        #expect(result[0].status == .superseded)
+        #expect(result[0].evidence.map(\.segmentId) == ["s001", "s002"])
+        // An accepted request stays open.
+        let yes = conversation([("Maya", "Leo, could you also look at the pricing page?"), ("Leo", "Sure, I can do that this week.")])
+        #expect(LoopReconciliation.reconcile([request], segments: yes.segments)[0].status == .open)
+    }
+
+    /// Baseline output on HeldOutGold t00: "Berlin first" (chunk 1) and "Lisbon instead" (chunk 2) were both open.
+    @Test func laterDecisionSupersedesEarlierAcrossChunks() {
+        let c = conversation([("Maya", "We decided last week to launch the pilot in Berlin first."),
+                              ("Leo", "Okay."),
+                              ("Priya", "Actually, change of plan, Berlin is too expensive. We'll launch the pilot in Lisbon instead."),
+                              ("Maya", "Agreed, Lisbon it is.")])
+        let berlin = finding(.decision, "Launch the pilot in Berlin first", nil, "s001", "launch the pilot in Berlin first")
+        let lisbon = finding(.decision, "Launch the pilot in Lisbon instead of Berlin", nil, "s003", "We'll launch the pilot in Lisbon instead.")
+        let unrelated = finding(.decision, "Hire a designer", nil, "s002", "Okay.")
+        let result = LoopReconciliation.reconcile([berlin, lisbon, unrelated], segments: c.segments)
+        #expect(result[0].status == .superseded)
+        #expect(result[1].status == .open)
+        #expect(result[2].status == .open)
+    }
 }

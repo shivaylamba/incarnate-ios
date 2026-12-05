@@ -86,7 +86,7 @@ struct OpenAICompatible: Sendable {
             "properties": ["kind": ["type": "string", "enum": kinds.map(\.rawValue)], "description": ["type": "string"],
                            "ownerSpeakerId": nullableString, "dueText": nullableString,
                            "status": ["type": "string", "enum": ["open", "resolved", "superseded", "uncertain"]],
-                           "evidence": ["type": "array", "items": evidence]]]
+                           "evidence": ["type": "array", "items": evidence, "minItems": 1]]]
         return ["type": "object", "additionalProperties": false, "required": ["findings"],
                 "properties": ["findings": ["type": "array", "items": finding]]]
     }

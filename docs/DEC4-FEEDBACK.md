@@ -162,4 +162,70 @@ scripts/device-selftest.sh -- -SelfTestOnly audio -SelfTestASRCompare
 
 ## Reference baseline vs on-device model
 
-Being measured (large-model reference vs on-device Qwen3 4B, before/after rules, on the synthetic gold sets); results will be added here.
+Aditya's direction: establish a high-quality reference first, then see how close the on-device model gets. The
+reference is **DeepSeek V4 Pro** (`deepseek-ai/DeepSeek-V4-Pro-0813`, an OpenAI-compatible endpoint). The
+on-device model is **Qwen3 4B Instruct Q4_K_M** (llama.cpp b8500). Both run through the same prompts, chunking
+and validation.
+
+* The reference was run **only on the synthetic gold sets**, never on recorded or supplied transcripts.
+* "Before" is the v2.3 rules and "after" is v2.4: loop reconciliation plus the commitment-quality rule.
+  * Both are scored on the same model responses, so the difference comes only from the rules.
+* Scores count only items **still outstanding at the end of the conversation**, which is what the app shows.
+  Items closed during the conversation are scored separately.
+
+| Gold set | Model | Before: P / R / F1 | After: P / R / F1 | Closed items still shown (before → after) |
+|---|---|---|---|---|
+| LoopsRegressionGold (6) | Reference | 0.857 / 1.000 / 0.923 | 0.857 / 1.000 / 0.923 | 0 → 0 |
+| LoopsRegressionGold (6) | Qwen3 4B | 0.800 / 0.667 / 0.727 | **1.000 / 1.000 / 1.000** | 1 → 0 |
+| DeviceRegressionGold (4) | Reference | 0.889 / 1.000 / 0.941 | **1.000 / 1.000 / 1.000** | 1 → 0 |
+| DeviceRegressionGold (4) | Qwen3 4B | 0.800 / 1.000 / 0.889 | 0.889 / 1.000 / 0.941 | 2 → 1 |
+| HeldOutGold (11) | Reference | 0.800 / 0.889 / 0.842 | 0.842 / 0.889 / 0.865 | 1 → 0 |
+| HeldOutGold (11) | Qwen3 4B | 0.682 / 0.833 / 0.750 | 0.714 / 0.833 / 0.769 | 2 → 1 |
+| TranscriptGold (12) | Qwen3 4B | 1.000 / 1.000 / 1.000 | 1.000 / 1.000 / 1.000 | 0 → 0 |
+
+### What the numbers say
+
+* **Done or answered in the meeting:** the rules close these loops for both models. The 4B model goes from 0.80
+  / 0.67 to 1.00 / 1.00 on the loops set. Its remaining miss on DeviceRegression is one answered question the
+  overlap test does not catch ("Did finance renew the analytics licence?" / "No, we did not approve the
+  renewal").
+* **Gap to the reference:** on held-out meetings the 4B model is about 0.13 below in precision and 0.06 below
+  in recall. Its remaining errors are extraction mistakes, not loop status:
+  * a stated objective listed again as a decision;
+  * "Lisbon it is" listed as a second decision;
+  * "Maya will not present the roadmap" listed as a decision;
+  * "Someone needs to update the investor deck" and a related request both listed as action items;
+  * a conditional commitment (t04) missed;
+  * the real commitment in the prompt-injection meeting (t11) missed.
+* **The reference's own errors are judgement calls:**
+  * "I'd like to get better at estimates" listed as an objective;
+  * an ownerless "write the press release" action;
+  * a missed "Someone needs to update the investor deck".
+* **Run-to-run variation:** two on-device runs of HeldOutGold with identical settings differed by one false
+  positive across all items (10 and 11). Treat differences of one item as noise.
+
+### 3-pass vs 5-pass (on-device, v2.4 rules)
+
+The 3-pass rows were run on the build before the "owned promise" narrowing. On HeldOutGold that build reopened
+two items the current rule leaves alone (the press-release handover and "Fine by me, Contoso it is"). Even if
+both are taken off as false positives, 3-pass is still slower on that set, and its recall is still lower.
+
+| Gold set | Variant | Model calls | Model time (s) | P / R / F1 |
+|---|---|---|---|---|
+| LoopsRegressionGold | 5-pass | 30 | 649.8 | 1.000 / 1.000 / 1.000 |
+| LoopsRegressionGold | 3-pass | 18 | 382.6 | 0.667 / 1.000 / 0.800 |
+| HeldOutGold | 5-pass | 60 | 1110.6 | 0.714 / 0.833 / 0.769 |
+| HeldOutGold | 3-pass | 36 | 1251.3 | 0.609 / 0.778 / 0.683 |
+
+Times are on a 4-thread Linux CPU, not an iPhone; compare them only with each other. The 5-pass default stays.
+
+### Reproduce
+
+```bash
+swift build -c release --product extract-eval
+.build/release/extract-eval 4b-v2 --compare-rules --gold Fixtures/HeldOutGold.json --out heldout.json
+.build/release/extract-eval 4b-v2 --compare-rules --gold Fixtures/HeldOutGold.json \
+  --openai-base https://api.tokenfactory.nebius.com/v1 --openai-model deepseek-ai/DeepSeek-V4-Pro-0813 --out heldout-ref.json
+```
+
+The on-device run needs `llama-server` with the Qwen3 4B GGUF on port 8080.
